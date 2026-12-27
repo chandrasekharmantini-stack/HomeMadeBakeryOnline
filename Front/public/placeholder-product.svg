@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300" role="img" aria-label="Photo coming soon">
+  <rect width="400" height="300" fill="#f6e8d2"/>
+  <circle cx="200" cy="150" r="78" fill="#d9a066"/>
+  <circle cx="200" cy="150" r="78" fill="none" stroke="#b97a42" stroke-width="5" stroke-dasharray="3 9" stroke-linecap="round"/>
+  <circle cx="172" cy="128" r="9" fill="#5a3825"/>
+  <circle cx="220" cy="118" r="7" fill="#5a3825"/>
+  <circle cx="232" cy="164" r="10" fill="#5a3825"/>
+  <circle cx="190" cy="178" r="8" fill="#5a3825"/>
+  <circle cx="160" cy="160" r="6" fill="#5a3825"/>
+  <text x="200" y="272" text-anchor="middle" font-family="Georgia, serif" font-size="16" fill="#8a6b55">Photo coming soon</text>
+</svg>

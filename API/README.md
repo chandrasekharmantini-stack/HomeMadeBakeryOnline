@@ -1,0 +1,164 @@
+# Homemade Bakery – Backend API
+
+ASP.NET Core 8 Web API (Clean Architecture) for a small home-bakery online shop: biscuits and cakes, per-product customisation,
+cart, addresses, cash-on-delivery orders, e-mail notifications through an outbox, and an admin dashboard.
+
+* Endpoint reference: [docs/API.md](docs/API.md) · OpenAPI contract: [docs/openapi.v1.json](docs/openapi.v1.json) · Swagger UI: `/swagger` (Development)
+
+## Solution layout
+
+```
+Bakery.slnx
+src/
+  Bakery.Domain          Entities + business rules (Product, Order status flow, Cart merge, Outbox backoff, address snapshot)
+  Bakery.Application     DTOs, FluentValidation validators, service interfaces + implementations, repository abstractions
+  Bakery.Infrastructure  EF Core (SQL Server), migrations, repositories, Identity, JWT, SMTP (MailKit), outbox worker, image storage
+  Bakery.API             Controllers, JWT auth, exception middleware, Swagger, rate limiting, Serilog, static image hosting
+tests/
+  Bakery.Tests           xUnit unit tests + HTTP integration tests (WebApplicationFactory, SQLite in-memory, fake SMTP)
+docs/                    API.md, openapi.v1.json
+```
+
+Dependencies point inwards: API → Application/Infrastructure → Application → Domain.
+
+## Prerequisites
+
+* .NET SDK 8 or newer (the projects target `net8.0`)
+* SQL Server – the default connection string uses **LocalDB** (`(localdb)\MSSQLLocalDB`)
+* An SMTP account only if you want real emails (orders work without it; emails stay queued and retry)
+
+## Local setup
+
+```powershell
+cd API
+dotnet restore Bakery.slnx
+
+# Secrets live outside source control
+cd src\Bakery.API
+# The only admin is mantini.csn@gmail.com (AdminSeed:Email / Notifications:AdminEmail in appsettings.json).
+# The initial password is never stored in source: supply it as a secret (or env var AdminSeed__Password).
+dotnet user-secrets set "AdminSeed:Password"     "admin"
+dotnet user-secrets set "AdminSeed:MobileNumber" "9876543210"      # optional
+# optional – real SMTP
+dotnet user-secrets set "Email:Host" "smtp.example.com"
+dotnet user-secrets set "Email:Port" "587"
+dotnet user-secrets set "Email:Username" "smtp-user"
+dotnet user-secrets set "Email:Password" "<smtp password>"
+dotnet user-secrets set "Email:FromAddress" "orders@yourbakery.com"
+
+dotnet run --launch-profile http      # http://localhost:5143/swagger
+```
+
+In `Development` the app applies EF migrations on start (`Database:Initialization = Migrate`), seeds the `Admin` / `Customer` roles,
+the five product categories (via migration) and the initial Admin account (only if `AdminSeed:Email` and `AdminSeed:Password` are
+set; an existing account is never overwritten). A development-only JWT key is in `appsettings.Development.json`.
+
+**First admin login:** sign in as `mantini.csn@gmail.com` with the initial password, then call `POST /api/auth/change-password`
+(`currentPassword`, `newPassword`, `confirmPassword`). Until that is done every admin API returns **403**. The new password must satisfy the
+password policy (≥ 8 chars, upper, lower, digit, special); the response contains a fresh token to use from then on. Paste the token into
+Swagger's **Authorize** button, then set prices and stock on the five starter products (Butter Biscuits, Half Moon Biscuits, Cupcakes,
+Oats Biscuits, Chocolate Biscuits). They are created once on an empty catalogue as **unavailable, price 0, stock 0**, so nothing is sold until
+the admin configures real values. Their names come from `Catalog:InitialProducts` in configuration, not from code.
+
+### Database migrations
+
+```powershell
+# create a new migration after changing entities
+dotnet ef migrations add <Name> -p src\Bakery.Infrastructure -s src\Bakery.API -o Persistence\Migrations
+# apply to a database
+dotnet ef database update -p src\Bakery.Infrastructure -s src\Bakery.API --connection "<connection string>"
+# idempotent SQL script for DBAs
+dotnet ef migrations script --idempotent -p src\Bakery.Infrastructure -s src\Bakery.API -o bakery.sql
+```
+
+The initial migration (`20261226124823_InitialCreate`) creates the Identity tables plus categories (seeded), products, ingredients, images,
+customisation groups/options, carts, addresses (filtered unique index = one default per customer), orders, order items, outbox and
+revoked tokens, with `decimal(18,2)` money columns and non-negative price/stock check constraints.
+
+## Configuration
+
+Everything is bound from configuration; override any key with user-secrets, environment variables (`Section__Key`) or
+`appsettings.{Environment}.json`. Samples ship in `appsettings.json`, `appsettings.Development.json`, `appsettings.Production.json`.
+
+| Section | Keys (defaults) |
+|---|---|
+| `ConnectionStrings:DefaultConnection` | LocalDB `BakeryDb` |
+| `Jwt` | `Issuer`, `Audience`, **`SigningKey`** (≥ 32 chars, required – startup fails otherwise), `AccessTokenMinutes` (60) |
+| `AdminSeed` | `FullName`, `Email` (`mantini.csn@gmail.com`), `MobileNumber`, **`Password`** (secret, no default; admin is not created when empty) |
+| `Catalog:InitialProducts` | Starter products (`Name`, `Category`, `Unit`); no prices or quantities |
+| `Database` | `Initialization` = `Migrate` \| `EnsureCreated` \| `None`; `SeedData` (true) |
+| `Email` | `Host`, `Port` (587), `UseTls` (true), `Username`, `Password`, `FromAddress`, `FromName` |
+| `Notifications` | `AdminEmail`, `FrontendBaseUrl` (reset links), `BusinessName` |
+| `Outbox` | `Enabled`, `PollIntervalSeconds` (10), `BatchSize` (20), `MaxAttempts` (6), `BaseRetryDelaySeconds` (60), `LockSeconds` (300) |
+| `Delivery` | `FlatCharge` (40), `FreeDeliveryThreshold` (500) |
+| `ImageUpload` | `MaxFileSizeBytes` (2 MB), `MaxImagesPerProduct` (5), `StorageRoot` (`uploads`), `PublicBasePath` (`/uploads`) |
+| `Cors:AllowedOrigins` | Angular origin(s), e.g. `http://localhost:4200` |
+| `RateLimiting` | `AuthPermitLimit` (10), `AuthWindowSeconds` (60) |
+| `Swagger:Enabled` | true in Development only |
+| `Serilog` | Console + rolling file `logs/bakery-.log` |
+
+Example environment-variable setup for production:
+
+```
+ASPNETCORE_ENVIRONMENT=Production
+ConnectionStrings__DefaultConnection=Server=...;Database=BakeryDb;User Id=...;Password=...;Encrypt=True
+Jwt__SigningKey=<random 64+ char secret>
+AdminSeed__Email=owner@yourbakery.com
+AdminSeed__Password=<secret>
+Email__Host=smtp.example.com  Email__Username=...  Email__Password=<secret>  Email__FromAddress=orders@yourbakery.com
+Notifications__AdminEmail=owner@yourbakery.com
+Notifications__FrontendBaseUrl=https://shop.yourbakery.com
+Cors__AllowedOrigins__0=https://shop.yourbakery.com
+Database__Initialization=Migrate        # or run `dotnet ef database update` / the SQL script as a release step
+```
+
+Production notes: persist ASP.NET Data Protection keys (password-reset tokens depend on them) when running more than one instance
+or in containers; put `uploads/` on durable storage (or swap `IImageStorage` for blob storage); terminate TLS in front of Kestrel.
+
+## Build and test
+
+```powershell
+dotnet build Bakery.slnx
+dotnet test  Bakery.slnx
+```
+
+Latest result: **Build succeeded (0 warnings, 0 errors); 148 tests passed, 0 failed.**
+
+Tests use SQLite in-memory (via `WebApplicationFactory`) and a fake SMTP sender, so no external services are needed. Coverage:
+
+| Area | Tests |
+|---|---|
+| Registration / login / profile / logout / forgot + reset password, lockout, hashing, role-escalation attempt | `AuthTests`, `ValidatorTests` |
+| Authorization (anonymous 401, wrong role 403, ownership 404) | all integration classes |
+| Product CRUD, search, stock set/adjust, ingredients, SQL-injection payloads, Swagger generation | `ProductTests` |
+| Customisation per product, inactive options hidden, backend selection rules | `ProductTests`, `CartTests`, `CustomisationRulesTests` |
+| Image validation (magic bytes, spoofed name/type, size, count, random file names, delete) | `ProductTests`, `ImageSignatureTests` |
+| Cart (server-side totals/delivery, merge, stock, price injection, invalid items, ownership) | `CartTests`, `DeliveryPricingTests`, `CartDomainTests` |
+| Addresses (default handling, ownership, validation, limit) | `AddressTests` |
+| Checkout, snapshots/history preservation, atomic rollback, last-unit race, cancel/restock, status flow, dashboard | `OrderTests`, `OrderDomainTests` |
+| Email workflow (content, HTML encoding, failure ≠ lost order, retry/backoff, no duplicates, permanent failure, worker lock) | `OrderTests`, `OutboxMessageTests` |
+
+Additionally verified manually against a real **SQL Server LocalDB** database (then removed): migrations applied from scratch, admin seeded,
+**15 parallel checkouts of a 5-unit product → exactly 5 orders succeeded, 10 got 409, stock ended at 0**, and real SMTP delivery through MailKit
+(admin + customer message delivered once each by the outbox worker).
+
+## Security summary
+
+* Identity password hashing (PBKDF2), lockout, password policy; JWT validated for issuer/audience/signature/lifetime; logout revokes the `jti`;
+  tokens issued before a password reset are rejected (security-stamp check). There are exactly two roles and exactly one Admin: the seeded `mantini.csn@gmail.com`. Registration always creates a Customer, that email
+  address is reserved (409), any other account found holding the Admin role is stripped of it at startup, and the `AdminOnly` policy requires the Admin role
+  **and** that exact email **and** a changed initial password. The initial password is read from configuration, hashed with the Identity hasher,
+  and flagged `MustChangePassword` (carried as a JWT claim) until `change-password` succeeds, which also invalidates the old token.
+* Role policies on every controller; customers can only read/modify their own cart, addresses and orders (queries are filtered by the token's user id).
+* Prices, totals, delivery charge and stock are always recomputed on the server; customisation is validated against the product's configuration.
+* Image uploads are verified by content signature, size-limited, stored under generated names, and served with `nosniff`.
+* EF Core parameterised queries only; global exception middleware returns generic 500s with a trace id (no stack traces or internals).
+* Rate limiting on register/login/forgot/reset; forgot-password never reveals whether an account exists; secrets only via configuration.
+
+## Design decisions worth knowing
+
+* **Stock**: one atomic conditional `UPDATE` per product inside the checkout transaction (plus a DB check constraint) – no oversell under concurrency.
+* **Outbox**: at-least-once delivery with deduplication keys and message locks; a crash between "SMTP accepted" and "marked sent" could in theory resend one email.
+* **Soft delete** for products so historical orders/carts stay intact.
+* **Payment**: only `CashOnDelivery` is implemented (marked `Paid` on delivery); `PaymentMethod`/`PaymentStatus` are ready for an online gateway.
+* No refresh tokens: short-lived access tokens, re-login on expiry.

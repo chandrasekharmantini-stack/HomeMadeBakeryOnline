@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Bakery.API/Bakery.API.csproj" />
+    <Project Path="src/Bakery.Application/Bakery.Application.csproj" />
+    <Project Path="src/Bakery.Domain/Bakery.Domain.csproj" />
+    <Project Path="src/Bakery.Infrastructure/Bakery.Infrastructure.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Bakery.Tests/Bakery.Tests.csproj" />
+  </Folder>
+</Solution>
