@@ -1,4 +1,6 @@
 using Bakery.Application.Abstractions;
+using Bakery.Application.Common;
+using Bakery.Application.Dtos;
 using Bakery.Application.Options;
 using Bakery.Domain.Entities;
 using Bakery.Domain.Enums;
@@ -15,6 +17,8 @@ public interface IEmailNotificationService
 {
     /// <summary>Queues the admin notification and the customer confirmation for a newly placed (already saved) order.</summary>
     Task QueueOrderPlacedAsync(Order order, IReadOnlyCollection<Product> products, CancellationToken ct);
+    Task QueueCustomerRegisteredAsync(UserInfo customer, CancellationToken ct);
+    Task QueueCustomerEnquiryAsync(CustomerEnquiryRequest enquiry, CancellationToken ct);
 
     Task QueueOrderStatusChangedAsync(Order order, OrderStatusChange change, CancellationToken ct);
     Task QueueOrderModifiedAsync(Order order, OrderSnapshot before, string? reason, DateTime modifiedAtUtc, CancellationToken ct);
@@ -37,6 +41,7 @@ public sealed class EmailNotificationService : IEmailNotificationService
     private readonly IEmailNotificationRepository _queue;
     private readonly IEmailTemplateService _templates;
     private readonly IIdentityService _identity;
+    private readonly IAdminConfigurationService _adminConfiguration;
     private readonly IImageStorage _storage;
     private readonly IUnitOfWork _uow;
     private readonly NotificationOptions _options;
@@ -47,6 +52,7 @@ public sealed class EmailNotificationService : IEmailNotificationService
         IEmailNotificationRepository queue,
         IEmailTemplateService templates,
         IIdentityService identity,
+        IAdminConfigurationService adminConfiguration,
         IImageStorage storage,
         IUnitOfWork uow,
         IOptions<NotificationOptions> options,
@@ -56,6 +62,7 @@ public sealed class EmailNotificationService : IEmailNotificationService
         _queue = queue;
         _templates = templates;
         _identity = identity;
+        _adminConfiguration = adminConfiguration;
         _storage = storage;
         _uow = uow;
         _options = options.Value;
@@ -74,14 +81,26 @@ public sealed class EmailNotificationService : IEmailNotificationService
 
         await QueueForAdminAsync(
             EmailNotificationType.OrderPlacedAdminNotification, _templates.NewOrderForAdmin(order, images),
-            $"order:{order.OrderNumber}:placed:admin", order, ct);
+            $"order:{order.OrderNumber}:placed:admin", order.Id, order.OrderNumber, ct);
 
         await QueueAsync(
             EmailNotificationType.OrderConfirmationCustomer, EmailRecipientType.Customer, order.CustomerEmailSnapshot,
             _templates.OrderConfirmationForCustomer(order), $"order:{order.OrderNumber}:placed:customer", order.Id, ct);
     }
 
-    public Task QueueOrderStatusChangedAsync(Order order, OrderStatusChange change, CancellationToken ct)
+    public Task QueueCustomerRegisteredAsync(UserInfo customer, CancellationToken ct) =>
+        QueueForAdminAsync(
+            EmailNotificationType.CustomerRegisteredAdminNotification,
+            _templates.CustomerRegisteredForAdmin(customer),
+            $"customer:{customer.Id:N}:registered:admin", null, "customer registration", ct);
+
+    public Task QueueCustomerEnquiryAsync(CustomerEnquiryRequest enquiry, CancellationToken ct) =>
+        QueueForAdminAsync(
+            EmailNotificationType.CustomerEnquiryAdminNotification,
+            _templates.CustomerEnquiryForAdmin(enquiry),
+            $"enquiry:{Guid.NewGuid():N}:admin", null, "customer enquiry", ct);
+
+    public async Task QueueOrderStatusChangedAsync(Order order, OrderStatusChange change, CancellationToken ct)
     {
         var type = change.Current switch
         {
@@ -94,10 +113,28 @@ public sealed class EmailNotificationService : IEmailNotificationService
             _ => EmailNotificationType.OrderStatusChanged
         };
 
-        // An order can reach each status at most once, so (order, new status) identifies the notification.
-        return QueueAsync(
+        await QueueAsync(
             type, EmailRecipientType.Customer, order.CustomerEmailSnapshot, _templates.ForStatusChange(order, change),
             $"order:{order.OrderNumber}:status:{change.Current}", order.Id, ct);
+
+        if (change.Current == OrderStatus.Cancelled)
+        {
+            await QueueForAdminAsync(
+                EmailNotificationType.OrderCancelledAdminNotification,
+                _templates.OrderCancelledForAdmin(order, change),
+                $"order:{order.OrderNumber}:cancelled:admin", order.Id, order.OrderNumber, ct);
+        }
+
+        if (change.PreviousPaymentStatus.HasValue &&
+            change.CurrentPaymentStatus.HasValue &&
+            change.PreviousPaymentStatus != change.CurrentPaymentStatus)
+        {
+            await QueueForAdminAsync(
+                EmailNotificationType.PaymentStatusChangedAdminNotification,
+                _templates.PaymentStatusChangedForAdmin(order, change),
+                $"order:{order.OrderNumber}:payment:{change.CurrentPaymentStatus}:admin",
+                order.Id, order.OrderNumber, ct);
+        }
     }
 
     public Task QueueOrderModifiedAsync(Order order, OrderSnapshot before, string? reason, DateTime modifiedAtUtc, CancellationToken ct) =>
@@ -112,7 +149,7 @@ public sealed class EmailNotificationService : IEmailNotificationService
         return QueueForAdminAsync(
             isCancellation ? EmailNotificationType.CancellationRequestAdmin : EmailNotificationType.ModificationRequestAdmin,
             isCancellation ? _templates.CancellationRequestForAdmin(order, request) : _templates.ModificationRequestForAdmin(order, request),
-            $"request:{request.Id}:submitted", order, ct);
+            $"request:{request.Id}:submitted", order.Id, order.OrderNumber, ct);
     }
 
     public Task QueueOrderRequestDecisionAsync(Order order, OrderChangeRequest request, CancellationToken ct) =>
@@ -174,15 +211,22 @@ public sealed class EmailNotificationService : IEmailNotificationService
     }
 
     private async Task QueueForAdminAsync(
-        EmailNotificationType type, EmailContent content, string key, Order order, CancellationToken ct)
+        EmailNotificationType type,
+        EmailContent content,
+        string key,
+        int? orderId,
+        string eventDescription,
+        CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(_options.AdminEmail))
+        var adminEmail = await _adminConfiguration.GetAdminEmailAsync(ct);
+        if (string.IsNullOrWhiteSpace(adminEmail))
         {
-            _logger.LogWarning("Notifications:AdminEmail is not configured; {Type} for {OrderNumber} was not queued", type, order.OrderNumber);
+            _logger.LogWarning("The active admin email is not configured; {Type} for {EventDescription} was not queued",
+                type, eventDescription);
             return;
         }
 
-        await QueueAsync(type, EmailRecipientType.Admin, _options.AdminEmail, content, key, order.Id, ct);
+        await QueueAsync(type, EmailRecipientType.Admin, adminEmail, content, key, orderId, ct);
     }
 
     private async Task QueueAsync(

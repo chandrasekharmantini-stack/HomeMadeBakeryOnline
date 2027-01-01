@@ -1,7 +1,8 @@
 using Bakery.Application.Common;
+using Bakery.Application.Abstractions;
 using Bakery.Infrastructure.Identity;
 using Microsoft.AspNetCore.Authorization;
-using Microsoft.Extensions.Options;
+using Microsoft.AspNetCore.Mvc.Filters;
 
 namespace Bakery.API.Extensions;
 
@@ -15,35 +16,40 @@ public sealed class AdminRequirement : IAuthorizationRequirement
 }
 
 /// <summary>
-/// Admin functionality is limited to the one configured admin account: the caller must hold the Admin role, must be the
-/// configured admin email, and must no longer be using the initial (temporary) password.
+/// Admin functionality is limited to the active database-configured admin account and requires a changed initial password.
 /// </summary>
 public sealed class AdminAuthorizationHandler : AuthorizationHandler<AdminRequirement>
 {
-    private readonly string _adminEmail;
+    private readonly IAdminConfigurationService _adminConfiguration;
 
-    public AdminAuthorizationHandler(IOptions<AdminSeedOptions> options) =>
-        _adminEmail = EmailNormalizer.Normalize(options.Value.Email ?? string.Empty);
+    public AdminAuthorizationHandler(IAdminConfigurationService adminConfiguration) =>
+        _adminConfiguration = adminConfiguration;
 
-    protected override Task HandleRequirementAsync(AuthorizationHandlerContext context, AdminRequirement requirement)
+    protected override async Task HandleRequirementAsync(AuthorizationHandlerContext context, AdminRequirement requirement)
     {
         var user = context.User;
         var email = user.FindFirst("email")?.Value;
-
-        if (!user.IsInRole(Roles.Admin) || _adminEmail.Length == 0 ||
-            !string.Equals(email, _adminEmail, StringComparison.OrdinalIgnoreCase))
+        var adminEmail = await _adminConfiguration.GetAdminEmailAsync(context.Resource switch
         {
-            return Task.CompletedTask;
+            HttpContext httpContext => httpContext.RequestAborted,
+            AuthorizationFilterContext filterContext => filterContext.HttpContext.RequestAborted,
+            _ => CancellationToken.None
+        });
+
+        if (!user.IsInRole(Roles.Admin) || string.IsNullOrWhiteSpace(adminEmail) ||
+            !string.Equals(EmailNormalizer.Normalize(email ?? string.Empty),
+                EmailNormalizer.Normalize(adminEmail), StringComparison.Ordinal))
+        {
+            return;
         }
 
         if (user.FindFirst(JwtClaims.PasswordChange)?.Value == "true")
         {
             context.Fail(new AuthorizationFailureReason(this, "The initial admin password must be changed first."));
-            return Task.CompletedTask;
+            return;
         }
 
         context.Succeed(requirement);
-        return Task.CompletedTask;
     }
 }
 

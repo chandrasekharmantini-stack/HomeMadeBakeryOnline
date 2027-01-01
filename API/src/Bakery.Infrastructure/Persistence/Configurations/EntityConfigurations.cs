@@ -5,6 +5,16 @@ using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
 namespace Bakery.Infrastructure.Persistence.Configurations;
 
+internal sealed class ApplicationSettingConfiguration : IEntityTypeConfiguration<ApplicationSetting>
+{
+    public void Configure(EntityTypeBuilder<ApplicationSetting> builder)
+    {
+        builder.Property(s => s.SettingKey).HasMaxLength(100).IsRequired();
+        builder.Property(s => s.SettingValue).HasMaxLength(500).IsRequired();
+        builder.HasIndex(s => s.SettingKey).IsUnique();
+    }
+}
+
 internal sealed class ApplicationUserConfiguration : IEntityTypeConfiguration<ApplicationUser>
 {
     public void Configure(EntityTypeBuilder<ApplicationUser> builder)

@@ -22,7 +22,7 @@ contract is exported in [openapi.v1.json](./openapi.v1.json) — hand this file 
 | 404 | Not found (also returned for other customers' addresses/orders/cart items – ownership is never revealed) |
 | 409 | Conflict: duplicate email/mobile, insufficient stock, duplicate group/option name, concurrent modification |
 | 422 | Business rule violated: empty cart, unavailable product, invalid order status transition, address limit |
-| 429 | Auth endpoints rate-limited (default 10 requests/minute/IP) |
+| 429 | Auth endpoints rate-limited (default 10 requests/minute/IP); contact enquiries (default 5/minute/IP) |
 
 ---
 
@@ -41,8 +41,11 @@ contract is exported in [openapi.v1.json](./openapi.v1.json) — hand this file 
 
 `AuthResponse = { accessToken, tokenType: "Bearer", expiresAtUtc, user: Profile }`
 
-* Registration **always** creates a `Customer`; role fields in the body are ignored. The admin email `mantini.csn@gmail.com` is reserved (409).
-* There is exactly one Admin (`mantini.csn@gmail.com`). `profile.mustChangePassword` / `user.mustChangePassword` is `true` for the seeded admin until
+* Registration **always** creates a `Customer`; role fields in the body are ignored. The active SQL `ApplicationSettings.AdminEmail` is reserved (409).
+* Admin-only endpoints require the configured email, the `Admin` role and a changed initial password. The database email can be read/changed by the current admin using
+  `GET /api/admin/settings/admin-email` and `PUT /api/admin/settings/admin-email` with `{ "email" }`. A transfer is allowed only to an existing active Customer;
+  registering with an email never grants admin access. The new admin must sign in again after a transfer.
+* `profile.mustChangePassword` / `user.mustChangePassword` is `true` for a newly seeded admin until
   `change-password` is called; while true **all admin endpoints return 403**. The Angular app should route the admin to a change-password screen.
 * Mobile: Indian numbers `6-9XXXXXXXXX` (also accepts `+91`, `91`, `0` prefixes); stored as 10 digits. Email/mobile are unique (409).
 * Password: ≥ 8 chars with upper, lower, digit and special character. 5 failed logins lock the account for 15 minutes.
@@ -50,6 +53,15 @@ contract is exported in [openapi.v1.json](./openapi.v1.json) — hand this file 
   query parameters and call `reset-password`. Tokens are single-use and valid for 1 hour. A successful reset invalidates all
   previously issued JWTs.
 * Access tokens expire after `Jwt:AccessTokenMinutes` (default 60). There is no refresh token: the client logs in again on 401.
+
+## Public contact enquiry
+
+| Method & path | Auth | Body → Response |
+|---|---|---|
+| `POST /api/contact/enquiries` | – | `{ fullName, email, phone?, message }` → **202** `{ message }` |
+
+Enquiries are validated, rate-limited per IP (default 5/minute) and queued for the active database-configured admin. SMTP credentials are
+required for actual delivery; without them, the outbox retries and records failures.
 
 ## Module 2 – Products (public read, Admin write)
 
@@ -184,16 +196,21 @@ so parallel workers never send the same message twice. Queued emails survive res
 
 | Event | To | Subject |
 |---|---|---|
-| Customer places an order | Admin (`Notifications:AdminEmail`) | `New Bakery Order Received - <OrderNumber>` |
+| Customer registers | Active admin from SQL `ApplicationSettings.AdminEmail` | `New customer registration` |
+| Customer sends an enquiry | Active admin from SQL `ApplicationSettings.AdminEmail` | `New customer enquiry` |
+| Customer places an order | Active admin from SQL `ApplicationSettings.AdminEmail` | `New Bakery Order Received - <OrderNumber>` |
 | Customer places an order | The authenticated customer's email | `Your Homemade Bakery Order Has Been Received - <OrderNumber>` |
 | Admin changes the status (any status) | Customer | `Your Bakery Order Status Updated - <OrderNumber>` |
+| Admin cancels an order | Active admin from SQL `ApplicationSettings.AdminEmail` | `Order cancelled - <OrderNumber>` |
+| An order payment status changes | Customer (within status email) and active admin | `Payment status changed - <OrderNumber>` (admin) |
 | Admin edits an order | Customer | `Your Bakery Order Has Been Updated - <OrderNumber>` |
 | Customer requests cancellation / modification | Admin | `Customer Order Update Request - <OrderNumber>` |
 | Admin approves / rejects a request | Customer | `Your Bakery Order <Cancellation\|Modification> Request <Approved\|Rejected> - <OrderNumber>` |
 | Product created / price / availability changed (stock edits optional) | Customers who **opted in** | `New at <Business>: <Product>`, `Price update: …`, `<Product> is available again` / `is currently unavailable` |
 | Password reset | The account | `<Business>: reset your password` |
 
-Customer emails always go to the email on the authenticated account; no request body can supply a recipient. Admin emails go only to the configured admin.
+Customer order emails always go to the email on the authenticated account; no request body can supply a recipient. Admin emails resolve the active
+email from SQL `ApplicationSettings` when each notification is queued.
 Approving a cancellation sends the single decision email (not an additional status email). One product edit sends at most one email per subscriber.
 
 **Product update emails are opt-in.** `PUT /api/auth/profile/preferences` with `{ productUpdates: true|false }` (or `productUpdatesOptIn` at registration)
@@ -202,6 +219,11 @@ controls them; the default is off. Which events send is configured under `Notifi
 The HTML templates (`EmailTemplateService`) are responsive, use the bakery branding (cream background, chocolate-brown headings), HTML-encode every dynamic value,
 and show dates in `Notifications:TimeZoneId` (default `Asia/Kolkata`, shown as IST). Product images appear in the admin order email when `Notifications:PublicApiBaseUrl` is set.
 ## Module 8 – Admin dashboard
+
+| Method & path | Auth | Body → Response |
+|---|---|---|
+| `GET /api/admin/settings/admin-email` | Admin | → `{ email }` (read from SQL `ApplicationSettings`) |
+| `PUT /api/admin/settings/admin-email` | Admin | `{ email }` → `{ email }`; transfers the Admin role to an existing active Customer |
 
 `GET /api/admin/dashboard` →
 `{ totalProducts, availableProducts, outOfStockProducts, totalOrders, pendingOrders, confirmedOrders, deliveredOrders, recentOrders[OrderSummaryDto] }`

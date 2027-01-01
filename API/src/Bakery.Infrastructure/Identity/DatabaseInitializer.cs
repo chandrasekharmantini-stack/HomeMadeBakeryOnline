@@ -46,10 +46,13 @@ internal sealed class DatabaseInitializer : IHostedService
         }
 
         await SeedRolesAsync(sp.GetRequiredService<RoleManager<IdentityRole<Guid>>>());
+        var adminOptions = sp.GetRequiredService<IOptions<AdminSeedOptions>>().Value;
+        var adminEmail = await EnsureAdminEmailSettingAsync(db, adminOptions, cancellationToken);
         await SeedAdminAsync(
             sp.GetRequiredService<UserManager<ApplicationUser>>(),
             sp.GetRequiredService<IPasswordHasher<ApplicationUser>>(),
-            sp.GetRequiredService<IOptions<AdminSeedOptions>>().Value);
+            adminOptions,
+            adminEmail);
         await SeedCatalogAsync(db, sp.GetRequiredService<IOptions<CatalogSeedOptions>>().Value, cancellationToken);
     }
 
@@ -67,69 +70,103 @@ internal sealed class DatabaseInitializer : IHostedService
         }
     }
 
-    private async Task SeedAdminAsync(UserManager<ApplicationUser> users, IPasswordHasher<ApplicationUser> hasher, AdminSeedOptions options)
+    private async Task<string?> EnsureAdminEmailSettingAsync(AppDbContext db, AdminSeedOptions options, CancellationToken ct)
     {
+        var setting = await db.ApplicationSettings
+            .SingleOrDefaultAsync(s => s.SettingKey == AdminConfigurationService.AdminEmailKey, ct);
+        if (setting is not null)
+        {
+            if (!setting.IsActive)
+            {
+                _logger.LogWarning("Admin seeding skipped: the database AdminEmail setting is inactive");
+                return null;
+            }
+
+            return EmailNormalizer.Normalize(setting.SettingValue);
+        }
+
         if (string.IsNullOrWhiteSpace(options.Email))
         {
-            _logger.LogWarning("Admin seeding skipped: AdminSeed:Email is not configured");
-            return;
+            _logger.LogWarning("Admin email setting not created: AdminSeed:Email is not configured");
+            return null;
         }
 
         var email = EmailNormalizer.Normalize(options.Email);
+        db.ApplicationSettings.Add(ApplicationSetting.Create(
+            AdminConfigurationService.AdminEmailKey, email, DateTime.UtcNow));
+        await db.SaveChangesAsync(ct);
+        _logger.LogInformation("Initialized the active admin email in ApplicationSettings");
+        return email;
+    }
 
-        // There must be exactly one Admin. Anyone else holding the role loses it.
-        foreach (var other in (await users.GetUsersInRoleAsync(Roles.Admin))
-                     .Where(u => !string.Equals(u.Email, email, StringComparison.OrdinalIgnoreCase)).ToList())
+    private async Task SeedAdminAsync(
+        UserManager<ApplicationUser> users,
+        IPasswordHasher<ApplicationUser> hasher,
+        AdminSeedOptions options,
+        string? configuredEmail)
+    {
+        if (string.IsNullOrWhiteSpace(configuredEmail))
         {
-            await users.RemoveFromRoleAsync(other, Roles.Admin);
-            _logger.LogWarning("Removed the Admin role from unexpected account {UserId}; only the configured admin may hold it", other.Id);
+            _logger.LogWarning("Admin seeding skipped: no active admin email is configured in the database");
+            return;
         }
 
-        var existing = await users.FindByEmailAsync(email);
-        if (existing is not null)
+        var email = EmailNormalizer.Normalize(configuredEmail);
+        var admin = await users.FindByEmailAsync(email);
+        if (admin is not null && (!admin.IsActive || !await users.IsInRoleAsync(admin, Roles.Admin)))
         {
-            // Never touch the password of an existing account; only guarantee the role.
-            if (!await users.IsInRoleAsync(existing, Roles.Admin))
+            _logger.LogError("Admin seeding skipped: the configured email belongs to an account that is not already an active Admin");
+            return;
+        }
+
+        if (admin is null)
+        {
+            if (string.IsNullOrWhiteSpace(options.Password))
             {
-                await users.AddToRoleAsync(existing, Roles.Admin);
+                _logger.LogWarning("Admin account not created: AdminSeed:Password is not configured (use user-secrets or an environment variable)");
+                return;
             }
 
-            return;
+            IndianMobile.TryNormalize(options.MobileNumber, out var mobile);
+            admin = new ApplicationUser
+            {
+                Id = Guid.NewGuid(),
+                UserName = email,
+                Email = email,
+                EmailConfirmed = true,
+                FullName = string.IsNullOrWhiteSpace(options.FullName) ? "Bakery Admin" : options.FullName.Trim(),
+                PhoneNumber = string.IsNullOrEmpty(mobile) ? null : mobile,
+                IsActive = true,
+                CreatedAt = DateTime.UtcNow,
+                MustChangePassword = true
+            };
+
+            // The initial password is hashed with the Identity hasher but deliberately not run through the password policy:
+            // it is a temporary credential that must be replaced (with a policy-compliant one) before admin APIs unlock.
+            admin.PasswordHash = hasher.HashPassword(admin, options.Password);
+
+            var result = await users.CreateAsync(admin);
+            if (!result.Succeeded)
+            {
+                _logger.LogError("Admin seeding failed: {Errors}", string.Join("; ", result.Errors.Select(e => e.Code)));
+                return;
+            }
+
+            var role = await users.AddToRoleAsync(admin, Roles.Admin);
+            if (!role.Succeeded)
+            {
+                _logger.LogError("Admin seeding failed: the Admin role could not be assigned");
+                return;
+            }
+
+            _logger.LogWarning("Initial admin account created for {Email}. The initial password MUST be changed before use", email);
         }
 
-        if (string.IsNullOrWhiteSpace(options.Password))
+        foreach (var other in (await users.GetUsersInRoleAsync(Roles.Admin)).Where(u => u.Id != admin.Id).ToList())
         {
-            _logger.LogWarning("Admin account not created: AdminSeed:Password is not configured (use user-secrets or an environment variable)");
-            return;
+            await users.RemoveFromRoleAsync(other, Roles.Admin);
+            _logger.LogWarning("Removed the Admin role from unexpected account {UserId}; only the database-configured admin may hold it", other.Id);
         }
-
-        IndianMobile.TryNormalize(options.MobileNumber, out var mobile);
-        var admin = new ApplicationUser
-        {
-            Id = Guid.NewGuid(),
-            UserName = email,
-            Email = email,
-            EmailConfirmed = true,
-            FullName = string.IsNullOrWhiteSpace(options.FullName) ? "Bakery Admin" : options.FullName.Trim(),
-            PhoneNumber = string.IsNullOrEmpty(mobile) ? null : mobile,
-            IsActive = true,
-            CreatedAt = DateTime.UtcNow,
-            MustChangePassword = true
-        };
-
-        // The initial password is hashed with the Identity hasher but deliberately not run through the password policy:
-        // it is a temporary credential that must be replaced (with a policy-compliant one) before admin APIs unlock.
-        admin.PasswordHash = hasher.HashPassword(admin, options.Password);
-
-        var result = await users.CreateAsync(admin);
-        if (!result.Succeeded)
-        {
-            _logger.LogError("Admin seeding failed: {Errors}", string.Join("; ", result.Errors.Select(e => e.Code)));
-            return;
-        }
-
-        await users.AddToRoleAsync(admin, Roles.Admin);
-        _logger.LogWarning("Initial admin account created for {Email}. The initial password MUST be changed before use", email);
     }
 
     private async Task SeedCatalogAsync(AppDbContext db, CatalogSeedOptions options, CancellationToken ct)

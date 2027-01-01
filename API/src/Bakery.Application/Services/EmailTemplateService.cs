@@ -1,4 +1,7 @@
 using System.Text;
+using Bakery.Application.Abstractions;
+using Bakery.Application.Common;
+using Bakery.Application.Dtos;
 using Bakery.Application.Options;
 using Bakery.Domain.Entities;
 using Bakery.Domain.Enums;
@@ -9,7 +12,13 @@ namespace Bakery.Application.Services;
 
 public sealed record EmailContent(string Subject, string HtmlBody);
 
-public sealed record OrderStatusChange(OrderStatus Previous, OrderStatus Current, DateTime ChangedAtUtc, string? Remarks);
+public sealed record OrderStatusChange(
+    OrderStatus Previous,
+    OrderStatus Current,
+    DateTime ChangedAtUtc,
+    string? Remarks,
+    PaymentStatus? PreviousPaymentStatus = null,
+    PaymentStatus? CurrentPaymentStatus = null);
 
 public enum ProductEventKind
 {
@@ -34,6 +43,10 @@ public sealed record ProductEmailModel(
 public interface IEmailTemplateService
 {
     EmailContent NewOrderForAdmin(Order order, IReadOnlyDictionary<int, string>? productImages);
+    EmailContent CustomerRegisteredForAdmin(UserInfo customer);
+    EmailContent CustomerEnquiryForAdmin(CustomerEnquiryRequest enquiry);
+    EmailContent OrderCancelledForAdmin(Order order, OrderStatusChange change);
+    EmailContent PaymentStatusChangedForAdmin(Order order, OrderStatusChange change);
     EmailContent OrderConfirmationForCustomer(Order order);
     EmailContent OrderConfirmed(Order order, OrderStatusChange change);
     EmailContent OrderPreparing(Order order, OrderStatusChange change);
@@ -101,6 +114,66 @@ public sealed class EmailTemplateService : IEmailTemplateService
             _html.Page($"New order received: {order.OrderNumber}", $"New order from {order.CustomerNameSnapshot}", body.ToString()));
     }
 
+    public EmailContent CustomerRegisteredForAdmin(UserInfo customer)
+    {
+        var body = new StringBuilder();
+        body.Append(Callout("A new customer account has been created.", Caramel));
+        body.Append(Facts(
+            ("Customer name", customer.FullName),
+            ("Customer email", customer.Email),
+            ("Mobile number", customer.MobileNumber)));
+        body.Append(Button("Open admin dashboard", _options.FrontendBaseUrl.TrimEnd('/') + "/admin"));
+        return new("New customer registration", _html.Page("New customer registration", customer.FullName, body.ToString()));
+    }
+
+    public EmailContent CustomerEnquiryForAdmin(CustomerEnquiryRequest enquiry)
+    {
+        var body = new StringBuilder();
+        body.Append(Callout("A customer has sent a new enquiry.", Caramel));
+        body.Append(Facts(
+            ("Customer name", enquiry.FullName),
+            ("Customer email", enquiry.Email),
+            ("Phone", enquiry.Phone)));
+        body.Append(SectionTitle("Enquiry"));
+        body.Append(Callout(enquiry.Message, Blue));
+        return new("New customer enquiry", _html.Page("New customer enquiry", enquiry.FullName, body.ToString()));
+    }
+
+    public EmailContent OrderCancelledForAdmin(Order order, OrderStatusChange change)
+    {
+        var body = new StringBuilder();
+        body.Append(Callout("An order has been cancelled.", Red));
+        body.Append(Facts(
+            ("Order number", order.OrderNumber),
+            ("Customer name", order.CustomerNameSnapshot),
+            ("Customer email", order.CustomerEmailSnapshot),
+            ("Cancelled on", _html.When(change.ChangedAtUtc)),
+            ("Reason", change.Remarks),
+            ("Payment status", Humanize((change.CurrentPaymentStatus ?? order.PaymentStatus).ToString()))));
+        body.Append(DashboardButton(order));
+        return new($"Order cancelled - {order.OrderNumber}",
+            _html.Page($"Order cancelled: {order.OrderNumber}", "An order has been cancelled", body.ToString()));
+    }
+
+    public EmailContent PaymentStatusChangedForAdmin(Order order, OrderStatusChange change)
+    {
+        var previous = change.PreviousPaymentStatus!.Value;
+        var current = change.CurrentPaymentStatus!.Value;
+        var body = new StringBuilder();
+        body.Append(Callout("The payment status for an order has changed.", Caramel));
+        body.Append(Facts(
+            ("Order number", order.OrderNumber),
+            ("Customer name", order.CustomerNameSnapshot),
+            ("Customer email", order.CustomerEmailSnapshot),
+            ("Previous payment status", Humanize(previous.ToString())),
+            ("New payment status", Humanize(current.ToString())),
+            ("Updated on", _html.When(change.ChangedAtUtc)),
+            ("Remarks", change.Remarks)));
+        body.Append(DashboardButton(order));
+        return new($"Payment status changed - {order.OrderNumber}",
+            _html.Page($"Payment status changed: {order.OrderNumber}", "An order payment status changed", body.ToString()));
+    }
+
     public EmailContent OrderConfirmationForCustomer(Order order)
     {
         var body = new StringBuilder();
@@ -161,6 +234,7 @@ public sealed class EmailTemplateService : IEmailTemplateService
             ("Order number", order.OrderNumber),
             ("Previous status", Humanize(change.Previous.ToString())),
             ("New status", Humanize(change.Current.ToString())),
+            ("Payment status", Humanize((change.CurrentPaymentStatus ?? order.PaymentStatus).ToString())),
             ("Updated on", _html.When(change.ChangedAtUtc)),
             ("Delivery address", AddressOf(order)),
             ("Remarks from the bakery", change.Remarks)));
@@ -170,8 +244,7 @@ public sealed class EmailTemplateService : IEmailTemplateService
             body.Append(SectionTitle("Cancellation details"));
             body.Append(Facts(
                 ("Cancelled on", _html.When(change.ChangedAtUtc)),
-                ("Reason", string.IsNullOrWhiteSpace(change.Remarks) ? "No reason was provided." : change.Remarks),
-                ("Payment status", Humanize(order.PaymentStatus.ToString()))));
+                ("Reason", string.IsNullOrWhiteSpace(change.Remarks) ? "No reason was provided." : change.Remarks)));
         }
 
         body.Append(SectionTitle("Your items"));

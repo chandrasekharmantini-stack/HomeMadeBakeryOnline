@@ -25,14 +25,11 @@ public sealed class NotificationOptions
 {
     public const string SectionName = "Notifications";
 
-    /// <summary>The only recipient of admin notifications (new orders, customer requests).</summary>
-    public string AdminEmail { get; set; } = string.Empty;
-
     /// <summary>Base URL of the web app, used to build password reset links.</summary>
     public string FrontendBaseUrl { get; set; } = "http://localhost:4200";
     public string BusinessName { get; set; } = "Homemade Bakery";
 
-    /// <summary>Shown in the email footer. Falls back to <see cref="AdminEmail"/> when empty.</summary>
+    /// <summary>Optional email address shown in the email footer.</summary>
     public string ContactEmail { get; set; } = string.Empty;
     public string ContactPhone { get; set; } = string.Empty;
 

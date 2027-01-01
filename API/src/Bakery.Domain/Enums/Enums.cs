@@ -51,7 +51,11 @@ public enum EmailNotificationType
     ProductCreated = 14,
     ProductPriceChanged = 15,
     ProductAvailabilityChanged = 16,
-    ProductStockUpdated = 17
+    ProductStockUpdated = 17,
+    CustomerRegisteredAdminNotification = 18,
+    CustomerEnquiryAdminNotification = 19,
+    OrderCancelledAdminNotification = 20,
+    PaymentStatusChangedAdminNotification = 21
 }
 
 public enum EmailRecipientType

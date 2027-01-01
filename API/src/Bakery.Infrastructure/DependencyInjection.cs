@@ -50,6 +50,7 @@ public static class DependencyInjection
         services.Configure<NotificationOptions>(configuration.GetSection(NotificationOptions.SectionName));
 
         services.AddScoped<IUnitOfWork, UnitOfWork>();
+        services.AddScoped<IAdminConfigurationService, AdminConfigurationService>();
         services.AddScoped<IIdentityService, IdentityService>();
         services.AddScoped<ITokenRevocationService, TokenRevocationService>();
         services.AddSingleton<IJwtTokenService, JwtTokenService>();

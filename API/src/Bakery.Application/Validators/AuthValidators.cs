@@ -40,6 +40,22 @@ public sealed class RegisterRequestValidator : AbstractValidator<RegisterRequest
     }
 }
 
+public sealed class UpdateAdminEmailRequestValidator : AbstractValidator<UpdateAdminEmailRequest>
+{
+    public UpdateAdminEmailRequestValidator() => RuleFor(x => x.Email).ValidEmail();
+}
+
+public sealed class CustomerEnquiryRequestValidator : AbstractValidator<CustomerEnquiryRequest>
+{
+    public CustomerEnquiryRequestValidator()
+    {
+        RuleFor(x => x.FullName).NotEmpty().MaximumLength(100);
+        RuleFor(x => x.Email).ValidEmail();
+        RuleFor(x => x.Phone).MaximumLength(30);
+        RuleFor(x => x.Message).NotEmpty().MinimumLength(10).MaximumLength(3000);
+    }
+}
+
 public sealed class ChangePasswordRequestValidator : AbstractValidator<ChangePasswordRequest>
 {
     public ChangePasswordRequestValidator()

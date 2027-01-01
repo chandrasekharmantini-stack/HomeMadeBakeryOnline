@@ -2,7 +2,6 @@ using Bakery.Application.Abstractions;
 using Bakery.Application.Common;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Options;
 
 namespace Bakery.Infrastructure.Identity;
 
@@ -10,13 +9,14 @@ internal sealed class IdentityService : IIdentityService
 {
     private readonly UserManager<ApplicationUser> _users;
     private readonly TimeProvider _clock;
-    private readonly string _reservedAdminEmail;
+    private readonly IAdminConfigurationService _adminConfiguration;
 
-    public IdentityService(UserManager<ApplicationUser> users, TimeProvider clock, IOptions<AdminSeedOptions> adminOptions)
+    public IdentityService(
+        UserManager<ApplicationUser> users, TimeProvider clock, IAdminConfigurationService adminConfiguration)
     {
-        _reservedAdminEmail = string.IsNullOrWhiteSpace(adminOptions.Value.Email) ? string.Empty : EmailNormalizer.Normalize(adminOptions.Value.Email);
         _users = users;
         _clock = clock;
+        _adminConfiguration = adminConfiguration;
     }
 
     public async Task<(IdentityOperationResult Result, UserInfo? User)> RegisterCustomerAsync(
@@ -90,9 +90,14 @@ internal sealed class IdentityService : IIdentityService
         return user is null || !user.IsActive ? null : await ToInfoAsync(user);
     }
 
-    // The admin address is reserved: nobody can register it as a Customer, even if the admin row does not exist yet.
-    public async Task<bool> EmailExistsAsync(string email, CancellationToken ct) =>
-        email == _reservedAdminEmail || await _users.FindByEmailAsync(email) is not null;
+    // The active admin address is reserved even if its account has not been bootstrapped yet.
+    public async Task<bool> EmailExistsAsync(string email, CancellationToken ct)
+    {
+        var adminEmail = await _adminConfiguration.GetAdminEmailAsync(ct);
+        return (!string.IsNullOrWhiteSpace(adminEmail) &&
+                EmailNormalizer.Normalize(email) == EmailNormalizer.Normalize(adminEmail)) ||
+               await _users.FindByEmailAsync(email) is not null;
+    }
 
     public Task<bool> MobileExistsAsync(string normalizedMobile, CancellationToken ct) =>
         _users.Users.AnyAsync(u => u.PhoneNumber == normalizedMobile, ct);

@@ -27,6 +27,13 @@ export interface MessageResponse {
   message: string;
 }
 
+export interface CustomerEnquiryRequest {
+  fullName: string;
+  email: string;
+  phone: string | null;
+  message: string;
+}
+
 /** RFC 7807 problem details returned by the API. */
 export interface ApiProblem {
   status?: number;

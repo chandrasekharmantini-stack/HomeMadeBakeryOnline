@@ -23,6 +23,7 @@ public sealed class AuthService : IAuthService
     private readonly IJwtTokenService _jwt;
     private readonly ITokenRevocationService _revocation;
     private readonly IEmailNotificationService _notifications;
+    private readonly IUnitOfWork _uow;
     private readonly ILogger<AuthService> _logger;
 
     public AuthService(
@@ -30,12 +31,14 @@ public sealed class AuthService : IAuthService
         IJwtTokenService jwt,
         ITokenRevocationService revocation,
         IEmailNotificationService notifications,
+        IUnitOfWork uow,
         ILogger<AuthService> logger)
     {
         _identity = identity;
         _jwt = jwt;
         _revocation = revocation;
         _notifications = notifications;
+        _uow = uow;
         _logger = logger;
     }
 
@@ -47,23 +50,31 @@ public sealed class AuthService : IAuthService
             throw new RequestValidationException(nameof(request.MobileNumber), "Mobile number is invalid.");
         }
 
-        if (await _identity.EmailExistsAsync(email, ct))
+        var user = await _uow.ExecuteInTransactionAsync(async token =>
         {
-            throw new ConflictException("An account with this email already exists.");
-        }
+            if (await _identity.EmailExistsAsync(email, token))
+            {
+                throw new ConflictException("An account with this email already exists.");
+            }
 
-        if (await _identity.MobileExistsAsync(mobile, ct))
-        {
-            throw new ConflictException("An account with this mobile number already exists.");
-        }
+            if (await _identity.MobileExistsAsync(mobile, token))
+            {
+                throw new ConflictException("An account with this mobile number already exists.");
+            }
 
-        var (result, user) = await _identity.RegisterCustomerAsync(request.FullName.Trim(), email, mobile, request.Password, request.ProductUpdatesOptIn, ct);
-        if (!result.Succeeded || user is null)
-        {
-            throw new RequestValidationException("Registration", result.Errors.Count > 0
-                ? string.Join(" ", result.Errors)
-                : "Registration failed.");
-        }
+            var (result, registeredUser) = await _identity.RegisterCustomerAsync(
+                request.FullName.Trim(), email, mobile, request.Password, request.ProductUpdatesOptIn, token);
+            if (!result.Succeeded || registeredUser is null)
+            {
+                throw new RequestValidationException("Registration", result.Errors.Count > 0
+                    ? string.Join(" ", result.Errors)
+                    : "Registration failed.");
+            }
+
+            await _notifications.QueueCustomerRegisteredAsync(registeredUser, token);
+            await _uow.SaveChangesAsync(token);
+            return registeredUser;
+        }, ct);
 
         _logger.LogInformation("Customer registered {UserId}", user.Id);
         return BuildAuthResponse(user);

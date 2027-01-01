@@ -64,7 +64,7 @@ public class OrderEmailTests : IClassFixture<BakeryApiFactory>
         var p = await PlaceOrderAsync(admin, "Admin Mail Cake", quantity: 2, price: 150m);
         await DrainAsync();
 
-        var mail = Assert.Single(MailsFor(p.Order), m => m.To == BakeryApiFactory.NotifyEmail);
+        var mail = Assert.Single(MailsFor(p.Order), m => m.To == BakeryApiFactory.AdminEmail);
         Assert.Equal($"New Bakery Order Received - {p.Order.OrderNumber}", mail.Subject);
         Assert.Contains("A new customer order has been received. Please review the order and update its status through the Admin Dashboard.", mail.Body);
 
@@ -122,7 +122,7 @@ public class OrderEmailTests : IClassFixture<BakeryApiFactory>
             Assert.Equal(1, r.AttemptCount);
             Assert.NotNull(r.SentAt);
         });
-        Assert.Contains(rows, r => r.RecipientType == EmailRecipientType.Admin && r.RecipientEmail == BakeryApiFactory.NotifyEmail);
+        Assert.Contains(rows, r => r.RecipientType == EmailRecipientType.Admin && r.RecipientEmail == BakeryApiFactory.AdminEmail);
         Assert.Contains(rows, r => r.RecipientType == EmailRecipientType.Customer && r.RecipientEmail == p.Auth.User.Email);
     }
 
@@ -161,6 +161,14 @@ public class OrderEmailTests : IClassFixture<BakeryApiFactory>
         {
             Assert.Contains(expected, mail.Body);
         }
+
+        if (target == OrderStatus.Delivered)
+        {
+            Assert.Contains("Payment status:", mail.Body);
+            Assert.Contains("Paid", mail.Body);
+            Assert.Single(MailsFor(p.Order), m =>
+                m.To == BakeryApiFactory.AdminEmail && m.Subject.StartsWith("Payment status changed"));
+        }
     }
 
     private static string Humanize(OrderStatus status) =>
@@ -182,6 +190,10 @@ public class OrderEmailTests : IClassFixture<BakeryApiFactory>
         Assert.Contains("Your order has been cancelled. Please review the cancellation details below.", mail.Body);
         Assert.Contains("Cancellation details", mail.Body);
         Assert.Contains("Out of cocoa", mail.Body);
+        Assert.Single(MailsFor(p.Order), m =>
+            m.To == BakeryApiFactory.AdminEmail && m.Subject.StartsWith("Order cancelled"));
+        Assert.Single(MailsFor(p.Order), m =>
+            m.To == BakeryApiFactory.AdminEmail && m.Subject.StartsWith("Payment status changed"));
         Assert.Equal(20, await StockAsync(p.Product.Id));
     }
 
@@ -335,7 +347,7 @@ public class OrderEmailTests : IClassFixture<BakeryApiFactory>
         await DrainAsync();
 
         var mail = Assert.Single(MailsFor(p.Order), m => m.Subject.StartsWith("Customer Order Update Request"));
-        Assert.Equal(BakeryApiFactory.NotifyEmail, mail.To);
+        Assert.Equal(BakeryApiFactory.AdminEmail, mail.To);
         Assert.Equal($"Customer Order Update Request - {p.Order.OrderNumber}", mail.Subject);
         foreach (var expected in new[]
                  {
@@ -367,7 +379,7 @@ public class OrderEmailTests : IClassFixture<BakeryApiFactory>
         await DrainAsync();
 
         var mail = Assert.Single(MailsFor(p.Order), m => m.Subject.StartsWith("Customer Order Update Request"));
-        Assert.Equal(BakeryApiFactory.NotifyEmail, mail.To);
+        Assert.Equal(BakeryApiFactory.AdminEmail, mail.To);
         Assert.Contains("Modification", mail.Body);
         Assert.Contains("Need it earlier", mail.Body);
         Assert.Contains("5 Lake Road", mail.Body);
@@ -670,7 +682,7 @@ public class OrderEmailTests : IClassFixture<BakeryApiFactory>
         Assert.Contains("opted in to product updates", price.Body);
 
         Assert.DoesNotContain(_factory.Email.Sent, m => m.To == byAuth.User.Email && m.Subject.Contains("Opt In Brownies"));
-        Assert.DoesNotContain(_factory.Email.Sent, m => m.To == BakeryApiFactory.NotifyEmail && m.Subject.Contains("Opt In Brownies"));
+        Assert.DoesNotContain(_factory.Email.Sent, m => m.To == BakeryApiFactory.AdminEmail && m.Subject.Contains("Opt In Brownies"));
 
         // Opting out stops further emails.
         await subscriber.PutJsonAsync("/api/auth/profile/preferences", new UpdatePreferencesRequest(false));

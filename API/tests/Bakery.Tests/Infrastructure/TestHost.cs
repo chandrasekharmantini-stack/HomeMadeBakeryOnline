@@ -48,7 +48,6 @@ public class BakeryApiFactory : WebApplicationFactory<Program>
     public const string AdminEmail = "admin@bakery.test";
     public const string AdminPassword = "Adm1n!Passw0rd#";
     public const string AdminNewPassword = "N3w-Adm1n#Passw0rd";
-    public const string NotifyEmail = "owner-notify@bakery.test";
 
     private readonly SqliteConnection _connection = new("DataSource=:memory:");
     private readonly string _uploadRoot = Path.Combine(Path.GetTempPath(), "bakery-tests-" + Guid.NewGuid().ToString("N"));
@@ -81,7 +80,6 @@ public class BakeryApiFactory : WebApplicationFactory<Program>
                 ["AdminSeed:Email"] = AdminEmail,
                 ["AdminSeed:Password"] = SeedPassword,
                 ["AdminSeed:MobileNumber"] = "9000000001",
-                ["Notifications:AdminEmail"] = NotifyEmail,
                 ["Outbox:Enabled"] = "false",
                 ["Outbox:BaseRetryDelaySeconds"] = "1",
                 ["RateLimiting:AuthPermitLimit"] = "100000",

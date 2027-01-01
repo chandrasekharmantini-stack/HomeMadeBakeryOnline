@@ -43,7 +43,7 @@ internal sealed class EmailHtml
 
     public string Page(string title, string preheader, string bodyHtml, string? footerNote = null)
     {
-        var contactEmail = string.IsNullOrWhiteSpace(_options.ContactEmail) ? _options.AdminEmail : _options.ContactEmail;
+        var contactEmail = _options.ContactEmail;
         var contact = new StringBuilder();
         if (!string.IsNullOrWhiteSpace(contactEmail)) contact.Append($"<a href=\"mailto:{E(contactEmail)}\" style=\"color:{Caramel};text-decoration:none\">{E(contactEmail)}</a>");
         if (!string.IsNullOrWhiteSpace(_options.ContactPhone))

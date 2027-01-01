@@ -1,4 +1,5 @@
 using Bakery.API.Extensions;
+using Bakery.Application.Abstractions;
 using Bakery.Application.Common;
 using Bakery.Application.Dtos;
 using Bakery.Application.Services;
@@ -76,14 +77,39 @@ public sealed class AdminController : ControllerBase
     private readonly IOrderRequestService _requests;
     private readonly IEmailHistoryService _emailHistory;
     private readonly IDashboardService _dashboard;
+    private readonly IAdminConfigurationService _adminConfiguration;
 
     public AdminController(
-        IOrderService orders, IOrderRequestService requests, IEmailHistoryService emailHistory, IDashboardService dashboard)
+        IOrderService orders, IOrderRequestService requests, IEmailHistoryService emailHistory,
+        IDashboardService dashboard, IAdminConfigurationService adminConfiguration)
     {
         _orders = orders;
         _requests = requests;
         _emailHistory = emailHistory;
         _dashboard = dashboard;
+        _adminConfiguration = adminConfiguration;
+    }
+
+    [HttpGet("settings/admin-email")]
+    public async Task<ActionResult<AdminEmailDto>> GetAdminEmail(CancellationToken ct)
+    {
+        var email = await _adminConfiguration.GetAdminEmailAsync(ct);
+        if (string.IsNullOrWhiteSpace(email))
+        {
+            return NotFound();
+        }
+
+        return Ok(new AdminEmailDto(email));
+    }
+
+    /// <summary>Transfers administrator access to an existing customer account; registration never grants the role.</summary>
+    [HttpPut("settings/admin-email")]
+    public async Task<ActionResult<AdminEmailDto>> UpdateAdminEmail(
+        [FromBody] UpdateAdminEmailRequest request, CancellationToken ct)
+    {
+        await _adminConfiguration.ChangeAdminEmailAsync(request.Email, ct);
+        var email = await _adminConfiguration.GetAdminEmailAsync(ct);
+        return Ok(new AdminEmailDto(email ?? request.Email));
     }
 
     [HttpGet("orders")]

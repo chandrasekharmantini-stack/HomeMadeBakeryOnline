@@ -8,6 +8,7 @@ import { AddressService } from './address.service';
 import { AdminService } from './admin.service';
 import { AuthService } from './auth.service';
 import { CartService } from './cart.service';
+import { ContactService } from './contact.service';
 import { OrderService } from './order.service';
 import { ProductService } from './product.service';
 
@@ -113,6 +114,23 @@ describe('API services (contract with the ASP.NET Core backend)', () => {
       expect(http.expectOne(`${api}/addresses/3`).request.method).toBe('DELETE');
       service.update(3, { addressLine1: 'a', addressLine2: null, city: 'c', state: 's', pincode: '560001', landmark: null, addressType: 'Home', isDefault: false }).subscribe();
       expect(http.expectOne(`${api}/addresses/3`).request.method).toBe('PUT');
+    });
+  });
+
+  describe('ContactService', () => {
+    it('submits a customer enquiry to the public contact endpoint', () => {
+      TestBed.inject(ContactService)
+        .submit({ fullName: 'Asha', email: 'asha@example.com', phone: null, message: 'A question about a cake.' })
+        .subscribe();
+      const req = http.expectOne(`${api}/contact/enquiries`);
+      expect(req.request.method).toBe('POST');
+      expect(req.request.body).toEqual({
+        fullName: 'Asha',
+        email: 'asha@example.com',
+        phone: null,
+        message: 'A question about a cake.',
+      });
+      req.flush({ message: 'Your enquiry has been sent.' });
     });
   });
 

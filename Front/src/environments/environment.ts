@@ -1,4 +1,4 @@
 export const environment = {
   production: true,
-  apiBaseUrl: 'http://localhost:5143',
+  apiBaseUrl: 'https://api-homemadebakery-tqxj7xn6bzi5e.azurewebsites.net',
 };

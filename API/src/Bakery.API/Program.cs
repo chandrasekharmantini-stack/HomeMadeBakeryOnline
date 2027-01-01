@@ -98,7 +98,7 @@ builder.Services.AddAuthorizationBuilder()
     .AddPolicy(Policies.AdminOnly, p => p.RequireAuthenticatedUser().AddRequirements(new AdminRequirement()))
     .AddPolicy("CustomerOnly", p => p.RequireRole(Roles.Customer));
 
-builder.Services.AddSingleton<IAuthorizationHandler, AdminAuthorizationHandler>();
+builder.Services.AddScoped<IAuthorizationHandler, AdminAuthorizationHandler>();
 builder.Services.AddCors();
 
 builder.Services.AddRateLimiter(options =>
@@ -113,6 +113,18 @@ builder.Services.AddRateLimiter(options =>
             {
                 PermitLimit = config.GetValue("RateLimiting:AuthPermitLimit", 10),
                 Window = TimeSpan.FromSeconds(config.GetValue("RateLimiting:AuthWindowSeconds", 60)),
+                QueueLimit = 0
+            });
+    });
+    options.AddPolicy("contact", httpContext =>
+    {
+        var config = httpContext.RequestServices.GetRequiredService<IConfiguration>();
+        return RateLimitPartition.GetFixedWindowLimiter(
+            httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = config.GetValue("RateLimiting:ContactPermitLimit", 5),
+                Window = TimeSpan.FromSeconds(config.GetValue("RateLimiting:ContactWindowSeconds", 60)),
                 QueueLimit = 0
             });
     });

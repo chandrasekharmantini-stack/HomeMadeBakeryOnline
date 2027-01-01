@@ -22,6 +22,12 @@ public sealed record AuthResponse(string AccessToken, string TokenType, DateTime
 
 public sealed record MessageResponse(string Message);
 
+public sealed record AdminEmailDto(string Email);
+
+public sealed record UpdateAdminEmailRequest(string Email);
+
+public sealed record CustomerEnquiryRequest(string FullName, string Email, string? Phone, string Message);
+
 // ---------- Products ----------
 public sealed record CategoryDto(int Id, string Name);
 

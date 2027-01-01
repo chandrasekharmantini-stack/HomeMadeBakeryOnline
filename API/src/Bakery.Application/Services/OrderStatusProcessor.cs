@@ -26,6 +26,7 @@ public sealed class OrderStatusProcessor
     {
         var now = _clock.GetUtcNow().UtcDateTime;
         var previous = order.OrderStatus;
+        var previousPaymentStatus = order.PaymentStatus;
         var restock = order.ChangeStatus(newStatus, now, changedBy, remarks);
 
         if (restock)
@@ -39,7 +40,10 @@ public sealed class OrderStatusProcessor
 
         if (notifyCustomer)
         {
-            await _notifications.QueueOrderStatusChangedAsync(order, new OrderStatusChange(previous, newStatus, now, remarks), ct);
+            await _notifications.QueueOrderStatusChangedAsync(
+                order,
+                new OrderStatusChange(previous, newStatus, now, remarks, previousPaymentStatus, order.PaymentStatus),
+                ct);
         }
     }
 }

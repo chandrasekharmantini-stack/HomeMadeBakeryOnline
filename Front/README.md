@@ -64,6 +64,14 @@ src/app/
 * **Price sorting**: the API has no sort parameter, so the shop loads all matching products (pages of 100) and sorts/paginates
   client-side. A server-side `sort` parameter would scale better.
 * **My Orders list** shows product names by fetching each order on the page, because `OrderSummaryDto` only has `itemCount`.
-* **Contact Us** shows static details from [`src/app/core/bakery.config.ts`](src/app/core/bakery.config.ts) (placeholders – replace
-  them); the API has no contact endpoint.
+* **Contact Us** retains the bakery's contact details from [`src/app/core/bakery.config.ts`](src/app/core/bakery.config.ts) and submits validated
+  enquiries to the API email outbox.
 * Guests can browse; adding to the cart requires a customer login (cart endpoints are customer-only).
+
+## Production domain
+
+The production build uses the Azure App Service API URL in `src/environments/environment.ts`; development remains on localhost.
+`https://homemadebakery.com` and `https://www.homemadebakery.com` are configured as allowed production origins. The root hostname is intended
+to be primary, but it is not considered active until Azure verifies its TXT token, public DNS resolves to the Static Web App, and HTTPS succeeds.
+Azure Static Web Apps routing rules are path-based; the included `staticwebapp.config.json` keeps the SPA refresh/deep-link fallback and does not
+redirect the generated `azurestaticapps.net` hostname based on its host header.

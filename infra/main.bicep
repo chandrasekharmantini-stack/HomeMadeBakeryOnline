@@ -22,12 +22,12 @@ param jwtSigningKey string
 @secure()
 param adminSeedPassword string
 
-param adminEmail string = 'mantini.csn@gmail.com'
+param adminEmail string = ''
 
-param emailHost string = 'smtp.gmail.com'
-param emailPort int = 465
-param emailUsername string = 'mantini.csn@gmail.com'
-param emailFromAddress string = 'mantini.csn@gmail.com'
+param emailHost string = ''
+param emailPort int = 587
+param emailUsername string = ''
+param emailFromAddress string = ''
 
 @secure()
 param emailPassword string
@@ -103,6 +103,7 @@ resource plan 'Microsoft.Web/serverfarms@2023-12-01' = {
 
 var webUrl = 'https://${staticWebApp.properties.defaultHostname}'
 var apiUrl = 'https://${webAppName}.azurewebsites.net'
+var productionWebUrl = 'https://homemadebakery.com'
 
 resource webApp 'Microsoft.Web/sites@2023-12-01' = {
   name: webAppName
@@ -124,8 +125,9 @@ resource webApp 'Microsoft.Web/sites@2023-12-01' = {
         { name: 'AdminSeed__Email', value: adminEmail }
         { name: 'AdminSeed__Password', value: adminSeedPassword }
         { name: 'Cors__AllowedOrigins__0', value: webUrl }
-        { name: 'Notifications__AdminEmail', value: adminEmail }
-        { name: 'Notifications__FrontendBaseUrl', value: webUrl }
+        { name: 'Cors__AllowedOrigins__1', value: productionWebUrl }
+        { name: 'Cors__AllowedOrigins__2', value: 'https://www.homemadebakery.com' }
+        { name: 'Notifications__FrontendBaseUrl', value: productionWebUrl }
         { name: 'Notifications__PublicApiBaseUrl', value: apiUrl }
         { name: 'Email__Host', value: emailHost }
         { name: 'Email__Port', value: string(emailPort) }

@@ -375,7 +375,7 @@ public class OrderTests : IClassFixture<BakeryApiFactory>
 
         var mails = _factory.Email.Sent.Where(m => m.Subject.Contains(order.OrderNumber)).ToList();
         Assert.Equal(2, mails.Count);
-        var toAdmin = Assert.Single(mails, m => m.To == BakeryApiFactory.NotifyEmail);
+        var toAdmin = Assert.Single(mails, m => m.To == BakeryApiFactory.AdminEmail);
         Assert.Equal($"New Bakery Order Received - {order.OrderNumber}", toAdmin.Subject);
         Assert.Contains(auth.User.Email, toAdmin.Body);
         Assert.Contains(auth.User.MobileNumber, toAdmin.Body);
@@ -409,6 +409,7 @@ public class OrderTests : IClassFixture<BakeryApiFactory>
         var admin = await _factory.CreateAdminClientAsync();
         var product = await TestData.CreateProductAsync(admin, "Retry Item", quantity: 10);
         var (customer, auth) = await _factory.RegisterCustomerAsync();
+        await _factory.DispatchOutboxAsync();   // drain the registration notification before testing order sends
         var address = await AddAddressAsync(customer);
         await customer.PostJsonAsync("/api/cart/items", new AddCartItemRequest(product.Id, 1, null, null));
 
@@ -494,6 +495,7 @@ public class OrderTests : IClassFixture<BakeryApiFactory>
         var admin = await _factory.CreateAdminClientAsync();
         var product = await TestData.CreateProductAsync(admin, "Lock Item", quantity: 10);
         var (customer, _) = await _factory.RegisterCustomerAsync();
+        await _factory.DispatchOutboxAsync();   // leave only the order notifications for the lock assertion
         var address = await AddAddressAsync(customer);
         await customer.PostJsonAsync("/api/cart/items", new AddCartItemRequest(product.Id, 1, null, null));
         var order = await PlaceOrderAsync(customer, address.Id);

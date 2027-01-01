@@ -12,6 +12,7 @@ public static class DependencyInjection
         services.AddSingleton(TimeProvider.System);
 
         services.AddScoped<IAuthService, AuthService>();
+        services.AddScoped<ICustomerEnquiryService, CustomerEnquiryService>();
         services.AddSingleton<IEmailTemplateService, EmailTemplateService>();
         services.AddScoped<IEmailNotificationService, EmailNotificationService>();
         services.AddScoped<IEmailHistoryService, EmailHistoryService>();

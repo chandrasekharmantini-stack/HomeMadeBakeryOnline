@@ -35,8 +35,8 @@ dotnet restore Bakery.slnx
 
 # Secrets live outside source control
 cd src\Bakery.API
-# The only admin is mantini.csn@gmail.com (AdminSeed:Email / Notifications:AdminEmail in appsettings.json).
-# The initial password is never stored in source: supply it as a secret (or env var AdminSeed__Password).
+# Set these only for the first database initialization; ApplicationSettings.AdminEmail is authoritative afterward.
+dotnet user-secrets set "AdminSeed:Email"        "owner@yourbakery.com"
 dotnet user-secrets set "AdminSeed:Password"     "admin"
 dotnet user-secrets set "AdminSeed:MobileNumber" "9876543210"      # optional
 # optional – real SMTP
@@ -53,7 +53,7 @@ In `Development` the app applies EF migrations on start (`Database:Initializatio
 the five product categories (via migration) and the initial Admin account (only if `AdminSeed:Email` and `AdminSeed:Password` are
 set; an existing account is never overwritten). A development-only JWT key is in `appsettings.Development.json`.
 
-**First admin login:** sign in as `mantini.csn@gmail.com` with the initial password, then call `POST /api/auth/change-password`
+**First admin login:** sign in with the email configured during initial database setup and the initial password, then call `POST /api/auth/change-password`
 (`currentPassword`, `newPassword`, `confirmPassword`). Until that is done every admin API returns **403**. The new password must satisfy the
 password policy (≥ 8 chars, upper, lower, digit, special); the response contains a fresh token to use from then on. Paste the token into
 Swagger's **Authorize** button, then set prices and stock on the five starter products (Butter Biscuits, Half Moon Biscuits, Cupcakes,
@@ -76,6 +76,9 @@ customisation groups/options, carts, addresses (filtered unique index = one defa
 revoked tokens, with `decimal(18,2)` money columns and non-negative price/stock check constraints.
 `20261227025100_EmailNotificationsAndOrderRequests` turns the outbox into `EmailNotifications` (existing rows are copied, not lost) and adds
 `OrderStatusHistories`, `OrderChangeRequests` and the customer product-update opt-in flag.
+`20270101203134_AdminEmailApplicationSettings` adds `ApplicationSettings` with a unique `SettingKey`. On first startup, the server copies
+`AdminSeed:Email` into the active `AdminEmail` row if the database has no such setting; later startups never overwrite the database value.
+The initial admin is created only when that email has no account. An existing customer is never silently promoted.
 
 ## Configuration
 
@@ -86,16 +89,16 @@ Everything is bound from configuration; override any key with user-secrets, envi
 |---|---|
 | `ConnectionStrings:DefaultConnection` | LocalDB `BakeryDb` |
 | `Jwt` | `Issuer`, `Audience`, **`SigningKey`** (≥ 32 chars, required – startup fails otherwise), `AccessTokenMinutes` (60) |
-| `AdminSeed` | `FullName`, `Email` (`mantini.csn@gmail.com`), `MobileNumber`, **`Password`** (secret, no default; admin is not created when empty) |
+| `AdminSeed` | `FullName`, `Email` (bootstrap only; copied to SQL once), `MobileNumber`, **`Password`** (secret, no default) |
 | `Catalog:InitialProducts` | Starter products (`Name`, `Category`, `Unit`); no prices or quantities |
 | `Database` | `Initialization` = `Migrate` \| `EnsureCreated` \| `None`; `SeedData` (true) |
 | `Email` | `Host`, `Port` (587), `UseTls` (true), `Username`, `Password`, `FromAddress`, `FromName` |
-| `Notifications` | `AdminEmail` (only admin recipient), `FrontendBaseUrl` (links in emails), `BusinessName`, `ContactEmail`, `ContactPhone` (email footer), `PublicApiBaseUrl` (enables product images in admin emails), `TimeZoneId` (`Asia/Kolkata`) / `TimeZoneLabel` (`IST`), `ProductEvents:{Enabled, ProductCreated, PriceChanged, AvailabilityChanged}` (true) and `StockUpdated` (false) |
+| `Notifications` | `FrontendBaseUrl` (links in emails), `BusinessName`, optional `ContactEmail` / `ContactPhone` (email footer), `PublicApiBaseUrl` (enables product images in admin emails), `TimeZoneId` (`Asia/Kolkata`) / `TimeZoneLabel` (`IST`), `ProductEvents:{Enabled, ProductCreated, PriceChanged, AvailabilityChanged}` (true) and `StockUpdated` (false) |
 | `Outbox` (email queue worker) | `Enabled`, `PollIntervalSeconds` (10), `BatchSize` (20), `MaxAttempts` (6), `BaseRetryDelaySeconds` (60), `LockSeconds` (300) |
 | `Delivery` | `FlatCharge` (40), `FreeDeliveryThreshold` (500) |
 | `ImageUpload` | `MaxFileSizeBytes` (2 MB), `MaxImagesPerProduct` (5), `StorageRoot` (`uploads`), `PublicBasePath` (`/uploads`) |
 | `Cors:AllowedOrigins` | Angular origin(s), e.g. `http://localhost:4200` |
-| `RateLimiting` | `AuthPermitLimit` (10), `AuthWindowSeconds` (60) |
+| `RateLimiting` | `AuthPermitLimit` (10), `AuthWindowSeconds` (60), `ContactPermitLimit` (5), `ContactWindowSeconds` (60) |
 | `Swagger:Enabled` | true in Development only |
 | `Serilog` | Console + rolling file `logs/bakery-.log` |
 
@@ -105,15 +108,26 @@ Example environment-variable setup for production:
 ASPNETCORE_ENVIRONMENT=Production
 ConnectionStrings__DefaultConnection=Server=...;Database=BakeryDb;User Id=...;Password=...;Encrypt=True
 Jwt__SigningKey=<random 64+ char secret>
-AdminSeed__Email=owner@yourbakery.com
+AdminSeed__Email=owner@yourbakery.com       # bootstrap only; SQL ApplicationSettings is authoritative after first setup
 AdminSeed__Password=<secret>
 Email__Host=smtp.example.com  Email__Username=...  Email__Password=<secret>  Email__FromAddress=orders@yourbakery.com
-Notifications__AdminEmail=owner@yourbakery.com
 Notifications__PublicApiBaseUrl=https://api.yourbakery.com
-Notifications__FrontendBaseUrl=https://shop.yourbakery.com
-Cors__AllowedOrigins__0=https://shop.yourbakery.com
+Notifications__FrontendBaseUrl=https://homemadebakery.com
+Cors__AllowedOrigins__0=https://victorious-dune-0ceb9bb00.5.azurestaticapps.net
+Cors__AllowedOrigins__1=https://homemadebakery.com
+Cors__AllowedOrigins__2=https://www.homemadebakery.com
 Database__Initialization=Migrate        # or run `dotnet ef database update` / the SQL script as a release step
 ```
+
+Admin email changes use `PUT /api/admin/settings/admin-email` with `{ "email": "..." }`. The recipient must already be an active
+Customer; only the currently authorized admin can transfer the Admin role. The new admin must sign in again for a token with the new role.
+Public customer enquiries are accepted at `POST /api/contact/enquiries` and queued through the same durable email outbox.
+
+For the production frontend, use `https://homemadebakery.com` as the primary Static Web Apps custom domain and add `www` as a secondary
+hostname. Configure the root TXT validation record and apex alias/A record plus `www` CNAME in public DNS, then add both hostnames in
+Azure Static Web Apps; Azure provisions managed HTTPS after verification. The registrar must delegate to the Azure DNS nameservers if
+the Azure DNS zone is used. The API remains on its Azure App Service hostname unless a separate API custom domain is configured.
+`staticwebapp.config.json` retains the SPA fallback; it does not perform a host-based redirect from the generated Azure hostname.
 
 Production notes: persist ASP.NET Data Protection keys (password-reset tokens depend on them) when running more than one instance
 or in containers; put `uploads/` on durable storage (or swap `IImageStorage` for blob storage); terminate TLS in front of Kestrel.
@@ -125,7 +139,7 @@ dotnet build Bakery.slnx
 dotnet test  Bakery.slnx
 ```
 
-Latest result: **Build succeeded (0 warnings, 0 errors); 176 tests passed, 0 failed.**
+Latest result: **Build succeeded (0 warnings, 0 errors); 178 tests passed, 0 failed.** Angular production build also succeeds, with 166 frontend tests passing.
 
 Tests use SQLite in-memory (via `WebApplicationFactory`) and a fake SMTP sender, so no external services are needed. Coverage:
 
@@ -149,9 +163,9 @@ Additionally verified manually against a real **SQL Server LocalDB** database (t
 ## Security summary
 
 * Identity password hashing (PBKDF2), lockout, password policy; JWT validated for issuer/audience/signature/lifetime; logout revokes the `jti`;
-  tokens issued before a password reset are rejected (security-stamp check). There are exactly two roles and exactly one Admin: the seeded `mantini.csn@gmail.com`. Registration always creates a Customer, that email
-  address is reserved (409), any other account found holding the Admin role is stripped of it at startup, and the `AdminOnly` policy requires the Admin role
-  **and** that exact email **and** a changed initial password. The initial password is read from configuration, hashed with the Identity hasher,
+  tokens issued before a password reset are rejected (security-stamp check). There are exactly two roles and one active SQL-configured Admin.
+  Registration always creates a Customer, the active admin address is reserved (409), and startup never promotes an existing Customer.
+  `AdminOnly` requires the Admin role, the active email from `ApplicationSettings`, and a changed initial password. The initial password is read from configuration, hashed with the Identity hasher,
   and flagged `MustChangePassword` (carried as a JWT claim) until `change-password` succeeds, which also invalidates the old token.
 * Role policies on every controller; customers can only read/modify their own cart, addresses and orders (queries are filtered by the token's user id).
 * Prices, totals, delivery charge and stock are always recomputed on the server; customisation is validated against the product's configuration.
