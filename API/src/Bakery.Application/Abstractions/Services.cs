@@ -1,8 +1,8 @@
 namespace Bakery.Application.Abstractions;
 
-public interface IEmailSender
+public interface IEmailService
 {
-    /// <summary>Sends one HTML email. Throws on failure so the caller (outbox) can retry.</summary>
+    /// <summary>Sends one HTML email. Throws on failure so the caller (the email queue) can retry.</summary>
     Task SendAsync(string toAddress, string subject, string htmlBody, CancellationToken ct);
 }
 

@@ -81,16 +81,31 @@ public interface IOrderRepository
     Task<PagedResult<Order>> ListForCustomerAsync(Guid customerId, int page, int pageSize, CancellationToken ct);
     Task<PagedResult<Order>> ListAsync(OrderQuery query, CancellationToken ct);
     Task<bool> OrderNumberExistsAsync(string orderNumber, CancellationToken ct);
+    void RemoveItem(OrderItem item);
+    Task<IReadOnlyList<OrderStatusHistory>> GetHistoryAsync(int orderId, CancellationToken ct);
 }
 
-public interface IOutboxRepository
+public interface IOrderRequestRepository
+{
+    void Add(OrderChangeRequest request);
+
+    /// <summary>Loads a request tracked, scoped to its order so an id from another order never matches.</summary>
+    Task<OrderChangeRequest?> GetAsync(int orderId, int requestId, bool track, CancellationToken ct);
+    Task<bool> HasPendingAsync(int orderId, OrderRequestType type, CancellationToken ct);
+    Task<IReadOnlyList<OrderChangeRequest>> ListForOrderAsync(int orderId, CancellationToken ct);
+}
+
+public sealed record EmailNotificationQuery(int? OrderId, EmailStatus? Status, int Page, int PageSize);
+
+public interface IEmailNotificationRepository
 {
     /// <summary>Queues a message unless one with the same deduplication key already exists.</summary>
-    Task<bool> EnqueueAsync(OutboxMessage message, CancellationToken ct);
+    Task<bool> EnqueueAsync(EmailNotification message, CancellationToken ct);
 
     /// <summary>Atomically claims due messages for this worker (lock window prevents double sending).</summary>
-    Task<IReadOnlyList<OutboxMessage>> ClaimDueAsync(int batchSize, DateTime utcNow, TimeSpan lockDuration, CancellationToken ct);
-    Task SaveAsync(OutboxMessage message, CancellationToken ct);
+    Task<IReadOnlyList<EmailNotification>> ClaimDueAsync(int batchSize, DateTime utcNow, TimeSpan lockDuration, CancellationToken ct);
+    Task SaveAsync(EmailNotification message, CancellationToken ct);
+    Task<PagedResult<EmailNotification>> ListAsync(EmailNotificationQuery query, CancellationToken ct);
 }
 
 public sealed record DashboardCounts(

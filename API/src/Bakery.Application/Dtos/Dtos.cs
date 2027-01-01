@@ -3,7 +3,7 @@ using Bakery.Domain.Enums;
 namespace Bakery.Application.Dtos;
 
 // ---------- Auth ----------
-public sealed record RegisterRequest(string FullName, string Email, string MobileNumber, string Password, string ConfirmPassword);
+public sealed record RegisterRequest(string FullName, string Email, string MobileNumber, string Password, string ConfirmPassword, bool ProductUpdatesOptIn = false);
 
 public sealed record LoginRequest(string Email, string Password);
 
@@ -11,9 +11,12 @@ public sealed record ForgotPasswordRequest(string Email);
 
 public sealed record ResetPasswordRequest(string Email, string Token, string NewPassword, string ConfirmPassword);
 
-public sealed record ProfileDto(Guid Id, string FullName, string Email, string MobileNumber, IReadOnlyList<string> Roles, bool MustChangePassword);
+public sealed record ProfileDto(Guid Id, string FullName, string Email, string MobileNumber, IReadOnlyList<string> Roles, bool MustChangePassword, bool ProductUpdatesOptIn = false);
 
 public sealed record ChangePasswordRequest(string CurrentPassword, string NewPassword, string ConfirmPassword);
+
+/// <summary>Customer opt-in for product update emails (new products, price and availability changes).</summary>
+public sealed record UpdatePreferencesRequest(bool ProductUpdates);
 
 public sealed record AuthResponse(string AccessToken, string TokenType, DateTime ExpiresAtUtc, ProfileDto User);
 
@@ -142,9 +145,57 @@ public sealed record AddressDto(
 // ---------- Orders ----------
 public sealed record PlaceOrderRequest(int AddressId, PaymentMethod PaymentMethod = PaymentMethod.CashOnDelivery);
 
-public sealed record UpdateOrderStatusRequest(OrderStatus Status);
+public sealed record UpdateOrderStatusRequest(OrderStatus Status, string? Remarks = null);
+
+/// <summary>
+/// One line of the order after an admin edit. Provide <see cref="ItemId"/> to keep/update an existing line, or
+/// <see cref="ProductId"/> to add a new product line. Existing lines that are not listed are removed.
+/// </summary>
+public sealed record UpdateOrderItemRequest(
+    int? ItemId, int? ProductId, int Quantity, string? SpecialInstructions, List<int>? OptionIds);
+
+/// <summary>Only the supplied parts change. The total is always recalculated by the server.</summary>
+public sealed record UpdateOrderRequest(
+    List<UpdateOrderItemRequest>? Items,
+    SaveAddressRequest? DeliveryAddress,
+    decimal? DeliveryCharge,
+    string? Reason);
+
+public sealed record SubmitOrderRequestRequest(string Reason, string? RequestedChanges);
+
+/// <summary>Decision must be Approved or Rejected.</summary>
+public sealed record DecideOrderRequestRequest(OrderRequestStatus Decision, string? Remarks);
+
+public sealed record OrderRequestDto(
+    int Id,
+    int OrderId,
+    string OrderNumber,
+    OrderRequestType Type,
+    OrderRequestStatus Status,
+    string Reason,
+    string? RequestedChanges,
+    DateTime CreatedAt,
+    DateTime? DecidedAt,
+    string? AdminRemarks);
+
+public sealed record OrderStatusHistoryDto(
+    OrderStatus? PreviousStatus, OrderStatus NewStatus, string ChangedBy, string? Remarks, DateTime ChangedAt);
+
+public sealed record EmailNotificationDto(
+    Guid Id,
+    int? OrderId,
+    string RecipientEmail,
+    EmailRecipientType RecipientType,
+    EmailNotificationType NotificationType,
+    string Subject,
+    EmailStatus Status,
+    int AttemptCount,
+    DateTime CreatedAt,
+    DateTime? SentAt,
+    string? ErrorMessage);
 
 public sealed record OrderItemDto(
+    int Id,
     int ProductId,
     string ProductName,
     decimal UnitPrice,

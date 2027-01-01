@@ -20,7 +20,7 @@ internal sealed class IdentityService : IIdentityService
     }
 
     public async Task<(IdentityOperationResult Result, UserInfo? User)> RegisterCustomerAsync(
-        string fullName, string email, string mobileNumber, string password, CancellationToken ct)
+        string fullName, string email, string mobileNumber, string password, bool productUpdatesOptIn, CancellationToken ct)
     {
         var user = new ApplicationUser
         {
@@ -30,6 +30,7 @@ internal sealed class IdentityService : IIdentityService
             PhoneNumber = mobileNumber,
             FullName = fullName,
             IsActive = true,
+            ProductUpdatesOptIn = productUpdatesOptIn,
             CreatedAt = _clock.GetUtcNow().UtcDateTime
         };
 
@@ -159,6 +160,29 @@ internal sealed class IdentityService : IIdentityService
         return user is not null && user.IsActive && string.Equals(user.SecurityStamp, securityStamp, StringComparison.Ordinal);
     }
 
+    public async Task SetProductUpdatesOptInAsync(Guid userId, bool optIn, CancellationToken ct)
+    {
+        var user = await _users.FindByIdAsync(userId.ToString()) ?? throw new NotFoundException("User not found.");
+        if (user.ProductUpdatesOptIn == optIn) return;
+
+        user.ProductUpdatesOptIn = optIn;
+        var result = await _users.UpdateAsync(user);
+        if (!result.Succeeded)
+        {
+            throw new InvalidOperationException("Could not save notification preferences.");
+        }
+    }
+
+    public async Task<IReadOnlyList<ProductUpdateSubscriber>> GetProductUpdateSubscribersAsync(CancellationToken ct)
+    {
+        // Admins never receive customer marketing emails, even if the flag were somehow set on their row.
+        var customers = await _users.GetUsersInRoleAsync(Roles.Customer);
+        return customers
+            .Where(u => u.IsActive && u.ProductUpdatesOptIn && !string.IsNullOrWhiteSpace(u.Email))
+            .Select(u => new ProductUpdateSubscriber(u.Id, u.FullName, u.Email!))
+            .ToList();
+    }
+
     private async Task<UserInfo> ToInfoAsync(ApplicationUser user) =>
         new(user.Id,
             user.FullName,
@@ -166,5 +190,6 @@ internal sealed class IdentityService : IIdentityService
             user.PhoneNumber ?? string.Empty,
             (await _users.GetRolesAsync(user)).ToList(),
             user.SecurityStamp ?? string.Empty,
-            user.MustChangePassword);
+            user.MustChangePassword,
+            user.ProductUpdatesOptIn);
 }

@@ -144,7 +144,7 @@ public class OrderTests : IClassFixture<BakeryApiFactory>
         await customer.PostJsonAsync("/api/cart/items", new AddCartItemRequest(scarce.Id, 5, null, null));
 
         await admin.PatchJsonAsync($"/api/products/{scarce.Id}/stock", new UpdateStockRequest(3, null, null));
-        var outboxBefore = await _factory.WithDbAsync(db => db.OutboxMessages.CountAsync());
+        var outboxBefore = await _factory.WithDbAsync(db => db.EmailNotifications.CountAsync());
 
         var response = await customer.PostJsonAsync("/api/orders", new PlaceOrderRequest(address.Id));
         Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
@@ -154,7 +154,7 @@ public class OrderTests : IClassFixture<BakeryApiFactory>
         Assert.Equal(3, await StockOfAsync(scarce.Id));
         Assert.Equal(2, (await (await customer.GetAsync("/api/cart")).ReadAsync<CartDto>())!.Items.Count);
         Assert.Empty((await (await customer.GetAsync("/api/orders")).ReadAsync<PagedResult<OrderSummaryDto>>())!.Items);
-        Assert.Equal(outboxBefore, await _factory.WithDbAsync(db => db.OutboxMessages.CountAsync()));
+        Assert.Equal(outboxBefore, await _factory.WithDbAsync(db => db.EmailNotifications.CountAsync()));
     }
 
     [Fact]
@@ -368,7 +368,7 @@ public class OrderTests : IClassFixture<BakeryApiFactory>
 
         // The order is saved and emails are queued, but nothing has been sent yet.
         Assert.DoesNotContain(_factory.Email.Sent, m => m.Subject.Contains(order.OrderNumber));
-        var queued = await _factory.WithDbAsync(db => db.OutboxMessages.Where(m => m.DeduplicationKey.Contains(order.OrderNumber)).ToListAsync());
+        var queued = await _factory.WithDbAsync(db => db.EmailNotifications.Where(m => m.DeduplicationKey.Contains(order.OrderNumber)).ToListAsync());
         Assert.Equal(2, queued.Count);
 
         await _factory.DispatchOutboxAsync();
@@ -378,16 +378,16 @@ public class OrderTests : IClassFixture<BakeryApiFactory>
         var toAdmin = Assert.Single(mails, m => m.To == BakeryApiFactory.NotifyEmail);
         Assert.Equal($"New Bakery Order Received - {order.OrderNumber}", toAdmin.Subject);
         Assert.Contains(auth.User.Email, toAdmin.Body);
-        Assert.Contains("Order date:", toAdmin.Body);
-        Assert.Contains("Subtotal:", toAdmin.Body);
-        Assert.Contains("Delivery:", toAdmin.Body);
+        Assert.Contains(auth.User.MobileNumber, toAdmin.Body);
+        Assert.Contains("Order date and time:", toAdmin.Body);
+        Assert.Contains("Subtotal", toAdmin.Body);
+        Assert.Contains("Delivery charges", toAdmin.Body);
         var toCustomer = Assert.Single(mails, m => m.To == auth.User.Email);
 
         foreach (var mail in new[] { toAdmin, toCustomer })
         {
             Assert.Contains(order.OrderNumber, mail.Body);
             Assert.Contains(auth.User.FullName, mail.Body);
-            Assert.Contains(auth.User.MobileNumber, mail.Body);
             Assert.Contains("Email Cookie", mail.Body);
             Assert.Contains("Wheat flour, Butter, Cashew", mail.Body);
             Assert.Contains("Sugar level: Less Sugar", mail.Body);
@@ -395,7 +395,7 @@ public class OrderTests : IClassFixture<BakeryApiFactory>
             Assert.Contains("Kolkata", mail.Body);
             Assert.Contains("240.00", mail.Body);   // line total 3 x 80
             Assert.Contains("280.00", mail.Body);   // total incl. delivery
-            Assert.Contains("<td>3</td>", mail.Body);
+            Assert.Contains(">3</td>", mail.Body);
             // User text is HTML-encoded, never injected as markup.
             Assert.Contains("No &lt;b&gt;nuts&lt;/b&gt; please", mail.Body);
             Assert.DoesNotContain("<b>nuts</b>", mail.Body);
@@ -426,12 +426,12 @@ public class OrderTests : IClassFixture<BakeryApiFactory>
 
         // Order exists regardless of the email outage.
         Assert.Equal(HttpStatusCode.OK, (await customer.GetAsync($"/api/orders/{order.Id}")).StatusCode);
-        var failed = await _factory.WithDbAsync(db => db.OutboxMessages.Where(m => m.DeduplicationKey.Contains(order.OrderNumber)).ToListAsync());
+        var failed = await _factory.WithDbAsync(db => db.EmailNotifications.Where(m => m.DeduplicationKey.Contains(order.OrderNumber)).ToListAsync());
         Assert.All(failed, m =>
         {
-            Assert.Null(m.ProcessedAt);
+            Assert.Equal(EmailStatus.Pending, m.Status);
             Assert.Equal(1, m.AttemptCount);
-            Assert.Contains("SMTP down", m.LastError);
+            Assert.Contains("SMTP down", m.ErrorMessage);
             Assert.True(m.NextAttemptAt > DateTime.UtcNow.AddSeconds(-1)); // backoff scheduled
         });
         Assert.DoesNotContain(_factory.Email.Sent, m => m.Subject.Contains(order.OrderNumber));
@@ -467,7 +467,7 @@ public class OrderTests : IClassFixture<BakeryApiFactory>
             {
                 // Pretend the backoff delay has elapsed.
                 await _factory.WithDbAsync(async db =>
-                    await db.OutboxMessages.Where(m => m.DeduplicationKey.Contains(order.OrderNumber))
+                    await db.EmailNotifications.Where(m => m.DeduplicationKey.Contains(order.OrderNumber))
                         .ExecuteUpdateAsync(s => s.SetProperty(m => m.NextAttemptAt, DateTime.UtcNow.AddSeconds(-1))) );
                 await _factory.DispatchOutboxAsync();
             }
@@ -477,10 +477,10 @@ public class OrderTests : IClassFixture<BakeryApiFactory>
             _factory.Email.ShouldFail = false;
         }
 
-        var messages = await _factory.WithDbAsync(db => db.OutboxMessages.Where(m => m.DeduplicationKey.Contains(order.OrderNumber)).ToListAsync());
+        var messages = await _factory.WithDbAsync(db => db.EmailNotifications.Where(m => m.DeduplicationKey.Contains(order.OrderNumber)).ToListAsync());
         Assert.All(messages, m =>
         {
-            Assert.NotNull(m.FailedAt);
+            Assert.Equal(EmailStatus.Failed, m.Status);
             Assert.Equal(6, m.AttemptCount);
         });
         Assert.Equal(0, await _factory.DispatchOutboxAsync());
@@ -500,7 +500,7 @@ public class OrderTests : IClassFixture<BakeryApiFactory>
 
         // Simulate another worker having claimed the messages a moment ago.
         await _factory.WithDbAsync(async db =>
-            await db.OutboxMessages.Where(m => m.DeduplicationKey.Contains(order.OrderNumber))
+            await db.EmailNotifications.Where(m => m.DeduplicationKey.Contains(order.OrderNumber))
                 .ExecuteUpdateAsync(s => s.SetProperty(m => m.LockedUntil, (DateTime?)DateTime.UtcNow.AddMinutes(5))));
 
         Assert.Equal(0, await _factory.DispatchOutboxAsync());

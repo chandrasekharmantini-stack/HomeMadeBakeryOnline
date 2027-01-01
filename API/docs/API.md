@@ -30,13 +30,14 @@ contract is exported in [openapi.v1.json](./openapi.v1.json) — hand this file 
 
 | Method & path | Auth | Body → Response |
 |---|---|---|
-| `POST /api/auth/register` | – | `{ fullName, email, mobileNumber, password, confirmPassword }` → **201** `AuthResponse` |
+| `POST /api/auth/register` | – | `{ fullName, email, mobileNumber, password, confirmPassword, productUpdatesOptIn? }` → **201** `AuthResponse` |
 | `POST /api/auth/login` | – | `{ email, password }` → **200** `AuthResponse` |
 | `POST /api/auth/logout` | any | – → **204** (current token is revoked) |
 | `POST /api/auth/change-password` | any | `{ currentPassword, newPassword, confirmPassword }` → **200** `AuthResponse` (fresh token; old tokens are invalidated) |
 | `POST /api/auth/forgot-password` | – | `{ email }` → **200** `{ message }` (identical whether or not the account exists) |
 | `POST /api/auth/reset-password` | – | `{ email, token, newPassword, confirmPassword }` → **200** `{ message }` |
-| `GET /api/auth/profile` | any | → `{ id, fullName, email, mobileNumber, roles[] }` |
+| `GET /api/auth/profile` | any | → `{ id, fullName, email, mobileNumber, roles[], mustChangePassword, productUpdatesOptIn }` |
+| `PUT /api/auth/profile/preferences` | any | `{ productUpdates }` → profile (opt in/out of product update emails) |
 
 `AuthResponse = { accessToken, tokenType: "Bearer", expiresAtUtc, user: Profile }`
 
@@ -130,43 +131,76 @@ Pincode: 6 digits, not starting with 0. A snapshot of the chosen address is stor
 
 ## Module 6 – Orders
 
-Customer:
+Customer (role `Customer`; an order that belongs to someone else is always a 404):
 
 | Method & path | Notes |
 |---|---|
 | `POST /api/orders` | `{ addressId, paymentMethod?: "CashOnDelivery" }` → 201 `OrderDto`. Uses the server-side cart. |
-| `GET /api/orders?page&pageSize` | Own history, newest first → paged `OrderSummaryDto` |
-| `GET /api/orders/{id}` | Own order detail (404 for other customers' orders) |
+| `GET /api/orders/my-orders?page&pageSize` | Own history, newest first → paged `OrderSummaryDto` (`GET /api/orders` is an alias) |
+| `GET /api/orders/{id}` | Own order detail |
+| `POST /api/orders/{id}/cancellation-request` | `{ reason, requestedChanges? }` → 201 `OrderRequestDto`. Does **not** cancel the order. |
+| `POST /api/orders/{id}/modification-request` | `{ reason, requestedChanges }` (`requestedChanges` required) → 201 `OrderRequestDto`. Does **not** change the order. |
+| `GET /api/orders/{id}/requests` | Own requests for that order |
 
-Admin:
+A second request of the same type while one is still pending → 409. Requests on `Delivered`/`Cancelled` orders → 422.
+
+Admin (the single configured admin account; see Module 1):
 
 | Method & path | Notes |
 |---|---|
 | `GET /api/admin/orders?status&from&to&search&page&pageSize` | `search` matches order number, customer name, mobile, email |
 | `GET /api/admin/orders/{id}` | Full detail incl. customer contact and `allowedNextStatuses` |
-| `PATCH /api/admin/orders/{id}/status` | `{ status }` |
+| `PUT /api/admin/orders/{id}/status` | `{ status, remarks? }` → emails the customer. `PATCH` is accepted too. |
+| `PUT /api/admin/orders/{id}` | `{ items?, deliveryAddress?, deliveryCharge?, reason? }` → edits an open order and emails the customer the changes |
+| `GET /api/admin/orders/{id}/history` | Audit trail: `[{ previousStatus, newStatus, changedBy, remarks, changedAt }]` |
+| `GET /api/admin/orders/{id}/requests` | Customer requests for the order |
+| `PUT /api/admin/orders/{id}/requests/{requestId}` | `{ decision: "Approved" \| "Rejected", remarks? }` → emails the customer. Approving a cancellation cancels the order. |
+| `GET /api/admin/email-notifications?orderId&status&page&pageSize` | Delivery log (`Pending`/`Sent`/`Failed`, attempts, error). Message bodies are never returned. |
 
 Status flow: `Pending → Confirmed → Preparing → Ready → OutForDelivery → Delivered`; `Cancelled` is allowed from any non-terminal state and
-returns the reserved stock exactly once. `Delivered` marks a cash-on-delivery payment `Paid`. Invalid moves → 422.
+returns the reserved stock exactly once. `Delivered` marks a cash-on-delivery payment `Paid`. Invalid moves (including repeating the current status) → 422.
+
+**Editing an order** (`PUT /api/admin/orders/{id}`): only the parts you send change; `Delivered`/`Cancelled` orders cannot be edited (422).
+`items` is the complete list of lines the order should have afterwards: `{ itemId, quantity, specialInstructions? }` keeps/updates an existing line
+(`itemId` is `items[].id` from `OrderDto`; `null` instructions keep the current text, blank clears it), `{ productId, quantity, optionIds?, specialInstructions? }`
+adds a product line at today's price (customisation rules apply), and lines you leave out are removed. Stock is adjusted atomically
+(409 when it is insufficient). `deliveryCharge` replaces the charge; when omitted it is kept. The total is always recalculated by the server.
+Sending an edit that changes nothing is a no-op (200, no history entry, no email).
 
 `OrderDto = { id, orderNumber ("HMB-yyyyMMdd-XXXXXX"), orderDate, orderStatus, paymentMethod, paymentStatus, customer{customerId,name,email,mobileNumber}, deliveryAddress{...}, subTotal, deliveryCharge, totalAmount, items[], allowedNextStatuses[] }`;
-`item = { productId, productName, unitPrice, quantity, lineTotal, ingredients, customisations[{group,option}], specialInstructions }`
+`item = { id, productId, productName, unitPrice, quantity, lineTotal, ingredients, customisations[{group,option}], specialInstructions }`
 — all values are the snapshot taken at order time and never change when the catalogue changes.
-
-The admin notification e-mail is sent to `mantini.csn@gmail.com` with subject `New Bakery Order Received - <OrderNumber>` and contains the order number,
-customer name/email/mobile, products with quantities, prices, ingredients, customisation and instructions, delivery address, subtotal,
-delivery charge, total and order date. The customer receives a confirmation with the same details.
+`OrderRequestDto = { id, orderId, orderNumber, type: "Cancellation" | "Modification", status: "Pending" | "Approved" | "Rejected", reason, requestedChanges, createdAt, decidedAt, adminRemarks }`.
 
 Placing an order is one SQL transaction: re-validate cart → atomically decrement stock (`UPDATE … WHERE AvailableQuantity >= qty`) →
-create order → clear cart → queue emails. Any failure rolls everything back (409 "Insufficient stock…" when someone else bought the last units).
+create order (with its first history entry) → clear cart → queue emails. Any failure rolls everything back (409 "Insufficient stock…" when someone else bought the last units).
 
 ## Module 7 – Email notifications
 
-On order placement two outbox rows (admin + customer) are written in the **same transaction** as the order, each with a unique
-deduplication key. A background worker sends them via SMTP, retries with exponential backoff (default 1, 2, 4, … minutes, 6 attempts,
-then marked failed and logged at Error level) and uses a lock so parallel workers never send the same message twice.
-Email failures never affect the order. Password-reset emails use the same mechanism.
+Every email is written to the `EmailNotifications` table in the **same transaction** as the change that triggers it, so an email exists if and only if
+the change was saved. Each row has a unique deduplication key, which makes it impossible to queue the same notification twice. A hosted background worker
+sends pending rows via SMTP, retries with exponential backoff (default 1, 2, 4, … minutes, 6 attempts, then `Failed` and logged at Error level) and uses a lock
+so parallel workers never send the same message twice. Queued emails survive restarts. Email failures never affect the order.
 
+| Event | To | Subject |
+|---|---|---|
+| Customer places an order | Admin (`Notifications:AdminEmail`) | `New Bakery Order Received - <OrderNumber>` |
+| Customer places an order | The authenticated customer's email | `Your Homemade Bakery Order Has Been Received - <OrderNumber>` |
+| Admin changes the status (any status) | Customer | `Your Bakery Order Status Updated - <OrderNumber>` |
+| Admin edits an order | Customer | `Your Bakery Order Has Been Updated - <OrderNumber>` |
+| Customer requests cancellation / modification | Admin | `Customer Order Update Request - <OrderNumber>` |
+| Admin approves / rejects a request | Customer | `Your Bakery Order <Cancellation\|Modification> Request <Approved\|Rejected> - <OrderNumber>` |
+| Product created / price / availability changed (stock edits optional) | Customers who **opted in** | `New at <Business>: <Product>`, `Price update: …`, `<Product> is available again` / `is currently unavailable` |
+| Password reset | The account | `<Business>: reset your password` |
+
+Customer emails always go to the email on the authenticated account; no request body can supply a recipient. Admin emails go only to the configured admin.
+Approving a cancellation sends the single decision email (not an additional status email). One product edit sends at most one email per subscriber.
+
+**Product update emails are opt-in.** `PUT /api/auth/profile/preferences` with `{ productUpdates: true|false }` (or `productUpdatesOptIn` at registration)
+controls them; the default is off. Which events send is configured under `Notifications:ProductEvents`.
+
+The HTML templates (`EmailTemplateService`) are responsive, use the bakery branding (cream background, chocolate-brown headings), HTML-encode every dynamic value,
+and show dates in `Notifications:TimeZoneId` (default `Asia/Kolkata`, shown as IST). Product images appear in the admin order email when `Notifications:PublicApiBaseUrl` is set.
 ## Module 8 – Admin dashboard
 
 `GET /api/admin/dashboard` →

@@ -12,7 +12,11 @@ public static class DependencyInjection
         services.AddSingleton(TimeProvider.System);
 
         services.AddScoped<IAuthService, AuthService>();
-        services.AddScoped<INotificationService, NotificationService>();
+        services.AddSingleton<IEmailTemplateService, EmailTemplateService>();
+        services.AddScoped<IEmailNotificationService, EmailNotificationService>();
+        services.AddScoped<IEmailHistoryService, EmailHistoryService>();
+        services.AddScoped<OrderStatusProcessor>();
+        services.AddScoped<IOrderRequestService, OrderRequestService>();
         services.AddScoped<IProductService, ProductService>();
         services.AddScoped<ICustomisationService, CustomisationService>();
         services.AddScoped<ICartService, CartService>();

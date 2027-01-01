@@ -37,6 +37,7 @@ public static class OrderMapping
             order.DeliveryCharge,
             order.TotalAmount,
             order.Items.Select(i => new OrderItemDto(
+                i.Id,
                 i.ProductId,
                 i.ProductNameSnapshot,
                 i.UnitPriceSnapshot,

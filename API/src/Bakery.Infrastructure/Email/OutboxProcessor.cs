@@ -1,4 +1,5 @@
 using Bakery.Application.Abstractions;
+using Bakery.Domain.Enums;
 using Bakery.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -11,21 +12,24 @@ namespace Bakery.Infrastructure.Email;
 /// <summary>Sends one batch of due outbox messages. Scoped so it can be driven by the worker or by tests.</summary>
 public sealed class OutboxDispatcher
 {
-    private readonly IOutboxRepository _outbox;
-    private readonly IEmailSender _sender;
+    private readonly IEmailNotificationRepository _outbox;
+    private readonly IEmailService _sender;
+    private readonly EmailOptions _email;
     private readonly OutboxOptions _options;
     private readonly TimeProvider _clock;
     private readonly ILogger<OutboxDispatcher> _logger;
 
     public OutboxDispatcher(
-        IOutboxRepository outbox,
-        IEmailSender sender,
+        IEmailNotificationRepository outbox,
+        IEmailService sender,
         IOptions<OutboxOptions> options,
+        IOptions<EmailOptions> emailOptions,
         TimeProvider clock,
         ILogger<OutboxDispatcher> logger)
     {
         _outbox = outbox;
         _sender = sender;
+        _email = emailOptions.Value;
         _options = options.Value;
         _clock = clock;
         _logger = logger;
@@ -41,9 +45,9 @@ public sealed class OutboxDispatcher
         {
             try
             {
-                await _sender.SendAsync(message.Recipient, message.Subject, message.Body, ct);
+                await _sender.SendAsync(message.RecipientEmail, message.Subject, message.Body, ct);
                 message.MarkSent(_clock.GetUtcNow().UtcDateTime);
-                _logger.LogInformation("Email {MessageId} ({Type}) sent", message.Id, message.Type);
+                _logger.LogInformation("Email {MessageId} ({Type}) sent", message.Id, message.NotificationType);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -51,18 +55,20 @@ public sealed class OutboxDispatcher
             }
             catch (Exception ex)
             {
-                message.MarkFailed(ex.Message, _clock.GetUtcNow().UtcDateTime, _options.MaxAttempts,
+                // Only the redacted text is stored and logged; the exception object itself may embed the SMTP password.
+                var error = Redact(ex.Message);
+                message.MarkFailed(error, _clock.GetUtcNow().UtcDateTime, _options.MaxAttempts,
                     TimeSpan.FromSeconds(_options.BaseRetryDelaySeconds));
 
-                if (message.FailedAt is not null)
+                if (message.Status == EmailStatus.Failed)
                 {
-                    _logger.LogError(ex, "Email {MessageId} ({Type}) permanently failed after {Attempts} attempts",
-                        message.Id, message.Type, message.AttemptCount);
+                    _logger.LogError("Email {MessageId} ({Type}) permanently failed after {Attempts} attempts: {Error}",
+                        message.Id, message.NotificationType, message.AttemptCount, error);
                 }
                 else
                 {
-                    _logger.LogWarning(ex, "Email {MessageId} ({Type}) failed (attempt {Attempts}); will retry at {NextAttempt:u}",
-                        message.Id, message.Type, message.AttemptCount, message.NextAttemptAt);
+                    _logger.LogWarning("Email {MessageId} ({Type}) failed (attempt {Attempts}); will retry at {NextAttempt:u}: {Error}",
+                        message.Id, message.NotificationType, message.AttemptCount, message.NextAttemptAt, error);
                 }
             }
 
@@ -71,6 +77,10 @@ public sealed class OutboxDispatcher
 
         return messages.Count;
     }
+
+    // Delivery errors are stored and exposed to the admin, so make sure the SMTP password can never leak through them.
+    private string Redact(string error) =>
+        string.IsNullOrEmpty(_email.Password) ? error : error.Replace(_email.Password, "***", StringComparison.Ordinal);
 }
 
 internal sealed class OutboxProcessor : BackgroundService

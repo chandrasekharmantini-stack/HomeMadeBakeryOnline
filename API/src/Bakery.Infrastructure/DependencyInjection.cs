@@ -53,7 +53,8 @@ public static class DependencyInjection
         services.AddScoped<IIdentityService, IdentityService>();
         services.AddScoped<ITokenRevocationService, TokenRevocationService>();
         services.AddSingleton<IJwtTokenService, JwtTokenService>();
-        services.AddScoped<IOutboxRepository, OutboxRepository>();
+        services.AddScoped<IEmailNotificationRepository, EmailNotificationRepository>();
+        services.AddScoped<IOrderRequestRepository, OrderRequestRepository>();
         services.AddScoped<IProductRepository, ProductRepository>();
         services.AddScoped<ICategoryRepository, CategoryRepository>();
         services.AddScoped<ICartRepository, CartRepository>();
@@ -61,7 +62,7 @@ public static class DependencyInjection
         services.AddScoped<IOrderRepository, OrderRepository>();
         services.AddScoped<IDashboardRepository, DashboardRepository>();
         services.AddScoped<OutboxDispatcher>();
-        services.AddSingleton<IEmailSender, SmtpEmailSender>();
+        services.AddSingleton<IEmailService, EmailService>();
         services.AddSingleton<IImageStorage, LocalImageStorage>();
 
         services.AddHostedService<DatabaseInitializer>();

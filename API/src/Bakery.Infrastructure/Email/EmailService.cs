@@ -6,17 +6,22 @@ using MimeKit;
 
 namespace Bakery.Infrastructure.Email;
 
-internal sealed class SmtpEmailSender : IEmailSender
+internal sealed class EmailService : IEmailService
 {
     private readonly EmailOptions _options;
 
-    public SmtpEmailSender(IOptions<EmailOptions> options) => _options = options.Value;
+    public EmailService(IOptions<EmailOptions> options) => _options = options.Value;
 
     public async Task SendAsync(string toAddress, string subject, string htmlBody, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(_options.Host) || string.IsNullOrWhiteSpace(_options.FromAddress))
         {
             throw new InvalidOperationException("SMTP is not configured (Email:Host / Email:FromAddress).");
+        }
+
+        if (!string.IsNullOrWhiteSpace(_options.Username) && string.IsNullOrWhiteSpace(_options.Password))
+        {
+            throw new InvalidOperationException("SMTP username is set but Email:Password is empty. Set it with user-secrets or the Email__Password environment variable.");
         }
 
         var message = new MimeMessage();

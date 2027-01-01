@@ -27,6 +27,7 @@ public sealed class ProductService : IProductService
     private readonly IProductRepository _products;
     private readonly ICategoryRepository _categories;
     private readonly IUnitOfWork _uow;
+    private readonly IEmailNotificationService _notifications;
     private readonly IImageStorage _storage;
     private readonly ImageUploadOptions _imageOptions;
     private readonly TimeProvider _clock;
@@ -36,6 +37,7 @@ public sealed class ProductService : IProductService
         IProductRepository products,
         ICategoryRepository categories,
         IUnitOfWork uow,
+        IEmailNotificationService notifications,
         IImageStorage storage,
         IOptions<ImageUploadOptions> imageOptions,
         TimeProvider clock,
@@ -44,6 +46,7 @@ public sealed class ProductService : IProductService
         _products = products;
         _categories = categories;
         _uow = uow;
+        _notifications = notifications;
         _storage = storage;
         _imageOptions = imageOptions.Value;
         _clock = clock;
@@ -80,36 +83,50 @@ public sealed class ProductService : IProductService
     {
         await EnsureCategoryAsync(request.CategoryId, ct);
 
-        var product = Product.Create(
-            request.Name, request.Description, request.CategoryId, request.Price,
-            request.AvailableQuantity, request.Unit, request.IsAvailable, request.AllowSpecialInstructions, Now);
-        if (request.Ingredients is not null)
+        var created = await _uow.ExecuteInTransactionAsync(async token =>
         {
-            product.ReplaceIngredients(request.Ingredients, Now);
-        }
+            var product = Product.Create(
+                request.Name, request.Description, request.CategoryId, request.Price,
+                request.AvailableQuantity, request.Unit, request.IsAvailable, request.AllowSpecialInstructions, Now);
+            if (request.Ingredients is not null)
+            {
+                product.ReplaceIngredients(request.Ingredients, Now);
+            }
 
-        _products.Add(product);
-        await _uow.SaveChangesAsync(ct);
-        _logger.LogInformation("Product {ProductId} created", product.Id);
+            _products.Add(product);
+            await _uow.SaveChangesAsync(token);
+            await _notifications.QueueProductEventAsync(new[] { ProductEventKind.Created }, product, null, null, token);
+            await _uow.SaveChangesAsync(token);
+            return product;
+        }, ct);
 
-        return await GetAsync(product.Id, isAdmin: true, ct);
+        _logger.LogInformation("Product {ProductId} created", created.Id);
+        return await GetAsync(created.Id, isAdmin: true, ct);
     }
 
     public async Task<ProductDto> UpdateAsync(int id, SaveProductRequest request, CancellationToken ct)
     {
         await EnsureCategoryAsync(request.CategoryId, ct);
-        var product = await LoadTrackedAsync(id, ct);
 
-        // Omitted (null) description keeps the stored one; an empty/whitespace string clears it.
-        var description = request.Description ?? product.Description;
-        product.Update(request.Name, description, request.CategoryId, request.Price,
-            request.AvailableQuantity, request.Unit, request.IsAvailable, request.AllowSpecialInstructions, Now);
-        if (request.Ingredients is not null)
+        await _uow.ExecuteInTransactionAsync(async token =>
         {
-            product.ReplaceIngredients(request.Ingredients, Now);
-        }
+            var product = await LoadTrackedAsync(id, token);
+            var (oldPrice, oldAvailable, oldQuantity) = (product.Price, product.IsAvailable, product.AvailableQuantity);
 
-        await _uow.SaveChangesAsync(ct);
+            // Omitted (null) description keeps the stored one; an empty/whitespace string clears it.
+            var description = request.Description ?? product.Description;
+            product.Update(request.Name, description, request.CategoryId, request.Price,
+                request.AvailableQuantity, request.Unit, request.IsAvailable, request.AllowSpecialInstructions, Now);
+            if (request.Ingredients is not null)
+            {
+                product.ReplaceIngredients(request.Ingredients, Now);
+            }
+
+            await QueueProductChangeAsync(product, oldPrice, oldAvailable, oldQuantity, token);
+            await _uow.SaveChangesAsync(token);
+            return true;
+        }, ct);
+
         return await GetAsync(id, isAdmin: true, ct);
     }
 
@@ -124,27 +141,45 @@ public sealed class ProductService : IProductService
 
     public async Task<ProductDto> UpdateStockAsync(int id, UpdateStockRequest request, CancellationToken ct)
     {
-        if (await _products.GetDetailsAsync(id, track: false, ct) is null)
+        await _uow.ExecuteInTransactionAsync(async token =>
         {
-            throw new NotFoundException("Product not found.");
-        }
+            var before = await _products.GetDetailsAsync(id, track: false, token) ?? throw new NotFoundException("Product not found.");
 
-        if (request.AvailableQuantity.HasValue)
-        {
-            await _products.SetStockAsync(id, request.AvailableQuantity.Value, Now, ct);
-        }
-        else if (request.AdjustBy.HasValue &&
-                 !await _products.TryAdjustStockAsync(id, request.AdjustBy.Value, Now, ct))
-        {
-            throw new ConflictException("Stock cannot go below zero.");
-        }
+            if (request.AvailableQuantity.HasValue)
+            {
+                await _products.SetStockAsync(id, request.AvailableQuantity.Value, Now, token);
+            }
+            else if (request.AdjustBy.HasValue &&
+                     !await _products.TryAdjustStockAsync(id, request.AdjustBy.Value, Now, token))
+            {
+                throw new ConflictException("Stock cannot go below zero.");
+            }
 
-        if (request.IsAvailable.HasValue)
-        {
-            await _products.SetAvailabilityAsync(id, request.IsAvailable.Value, Now, ct);
-        }
+            if (request.IsAvailable.HasValue)
+            {
+                await _products.SetAvailabilityAsync(id, request.IsAvailable.Value, Now, token);
+            }
+
+            var after = await _products.GetDetailsAsync(id, track: false, token) ?? throw new NotFoundException("Product not found.");
+            await QueueProductChangeAsync(after, before.Price, before.IsAvailable, before.AvailableQuantity, token);
+            await _uow.SaveChangesAsync(token);
+            return true;
+        }, ct);
 
         return await GetAsync(id, isAdmin: true, ct);
+    }
+
+    private Task QueueProductChangeAsync(Product product, decimal oldPrice, bool oldAvailable, int oldQuantity, CancellationToken ct)
+    {
+        var changes = new List<ProductEventKind>();
+        if (product.IsAvailable != oldAvailable) changes.Add(ProductEventKind.AvailabilityChanged);
+        if (product.Price != oldPrice) changes.Add(ProductEventKind.PriceChanged);
+        if (product.AvailableQuantity != oldQuantity) changes.Add(ProductEventKind.StockUpdated);
+
+        return changes.Count == 0
+            ? Task.CompletedTask
+            : _notifications.QueueProductEventAsync(
+                changes, product, product.Price != oldPrice ? oldPrice : null, oldQuantity, ct);
     }
 
     public async Task<ProductDto> ReplaceIngredientsAsync(int id, ReplaceIngredientsRequest request, CancellationToken ct)
