@@ -187,19 +187,58 @@ internal sealed class OrderItemConfiguration : IEntityTypeConfiguration<OrderIte
     }
 }
 
-internal sealed class OutboxMessageConfiguration : IEntityTypeConfiguration<OutboxMessage>
+internal sealed class EmailNotificationConfiguration : IEntityTypeConfiguration<EmailNotification>
 {
-    public void Configure(EntityTypeBuilder<OutboxMessage> builder)
+    public void Configure(EntityTypeBuilder<EmailNotification> builder)
     {
-        builder.Property(m => m.Type).HasConversion<string>().HasMaxLength(50);
-        builder.Property(m => m.Recipient).HasMaxLength(256).IsRequired();
+        builder.Property(m => m.NotificationType).HasConversion<string>().HasMaxLength(50);
+        builder.Property(m => m.RecipientType).HasConversion<string>().HasMaxLength(20);
+        builder.Property(m => m.Status).HasConversion<string>().HasMaxLength(20);
+        builder.Property(m => m.RecipientEmail).HasMaxLength(256).IsRequired();
         builder.Property(m => m.Subject).HasMaxLength(300).IsRequired();
         builder.Property(m => m.Body).IsRequired();
         builder.Property(m => m.DeduplicationKey).HasMaxLength(200).IsRequired();
-        builder.Property(m => m.LastError).HasMaxLength(1000);
+        builder.Property(m => m.ErrorMessage).HasMaxLength(1000);
 
+        builder.HasOne<Order>().WithMany().HasForeignKey(m => m.OrderId).OnDelete(DeleteBehavior.Restrict);
         builder.HasIndex(m => m.DeduplicationKey).IsUnique();
-        builder.HasIndex(m => new { m.ProcessedAt, m.FailedAt, m.NextAttemptAt });
+        builder.HasIndex(m => new { m.Status, m.NextAttemptAt });
+        builder.HasIndex(m => m.OrderId);
+    }
+}
+
+internal sealed class OrderStatusHistoryConfiguration : IEntityTypeConfiguration<OrderStatusHistory>
+{
+    public void Configure(EntityTypeBuilder<OrderStatusHistory> builder)
+    {
+        builder.Property(h => h.PreviousStatus).HasConversion<string>().HasMaxLength(20);
+        builder.Property(h => h.NewStatus).HasConversion<string>().HasMaxLength(20);
+        builder.Property(h => h.ChangedBy).HasMaxLength(256).IsRequired();
+        builder.Property(h => h.Remarks).HasMaxLength(1000);
+
+        builder.HasOne<Order>().WithMany(o => o.StatusHistory).HasForeignKey(h => h.OrderId).OnDelete(DeleteBehavior.Cascade);
+        builder.HasIndex(h => new { h.OrderId, h.ChangedAt });
+    }
+}
+
+internal sealed class OrderChangeRequestConfiguration : IEntityTypeConfiguration<OrderChangeRequest>
+{
+    public void Configure(EntityTypeBuilder<OrderChangeRequest> builder)
+    {
+        builder.Property(r => r.Type).HasConversion<string>().HasMaxLength(20);
+        builder.Property(r => r.Status).HasConversion<string>().HasMaxLength(20);
+        builder.Property(r => r.Reason).HasMaxLength(1000).IsRequired();
+        builder.Property(r => r.RequestedChanges).HasMaxLength(1000);
+        builder.Property(r => r.DecidedBy).HasMaxLength(256);
+        builder.Property(r => r.AdminRemarks).HasMaxLength(500);
+
+        builder.HasOne<Order>().WithMany().HasForeignKey(r => r.OrderId).OnDelete(DeleteBehavior.Restrict);
+        builder.HasOne<ApplicationUser>().WithMany().HasForeignKey(r => r.CustomerId).OnDelete(DeleteBehavior.Restrict);
+        builder.HasIndex(r => r.OrderId);
+
+        // At most one open request of each type per order: a double-click or retry cannot create a duplicate.
+        builder.HasIndex(r => new { r.OrderId, r.Type }).IsUnique()
+            .HasFilter("[Status] = 'Pending'").HasDatabaseName("UX_OrderChangeRequests_Pending");
     }
 }
 

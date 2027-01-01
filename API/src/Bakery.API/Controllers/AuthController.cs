@@ -90,4 +90,11 @@ public sealed class AuthController : ControllerBase
     [ProducesResponseType(typeof(ProfileDto), StatusCodes.Status200OK)]
     public async Task<ActionResult<ProfileDto>> Profile(CancellationToken ct) =>
         Ok(await _auth.GetProfileAsync(User.GetUserId(), ct));
+
+    /// <summary>Turns product update emails (new products, price and availability changes) on or off. Off by default.</summary>
+    [HttpPut("profile/preferences")]
+    [Authorize]
+    [ProducesResponseType(typeof(ProfileDto), StatusCodes.Status200OK)]
+    public async Task<ActionResult<ProfileDto>> UpdatePreferences([FromBody] UpdatePreferencesRequest request, CancellationToken ct) =>
+        Ok(await _auth.UpdatePreferencesAsync(User.GetUserId(), request, ct));
 }

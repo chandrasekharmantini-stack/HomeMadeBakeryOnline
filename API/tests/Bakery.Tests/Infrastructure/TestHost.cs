@@ -20,12 +20,15 @@ namespace Bakery.Tests.Infrastructure;
 public sealed record SentEmail(string To, string Subject, string Body);
 
 /// <summary>Captures emails instead of using SMTP; can be told to fail to exercise retry handling.</summary>
-public sealed class FakeEmailSender : IEmailSender
+public sealed class FakeEmailSender : IEmailService
 {
     private readonly object _gate = new();
     private readonly List<SentEmail> _sent = new();
 
     public bool ShouldFail { get; set; }
+
+    /// <summary>Error text used while <see cref="ShouldFail"/> is on.</summary>
+    public string FailureMessage { get; set; } = "SMTP down (simulated)";
 
     public IReadOnlyList<SentEmail> Sent
     {
@@ -34,7 +37,7 @@ public sealed class FakeEmailSender : IEmailSender
 
     public Task SendAsync(string toAddress, string subject, string htmlBody, CancellationToken ct)
     {
-        if (ShouldFail) throw new InvalidOperationException("SMTP down (simulated)");
+        if (ShouldFail) throw new InvalidOperationException(FailureMessage);
         lock (_gate) _sent.Add(new SentEmail(toAddress, subject, htmlBody));
         return Task.CompletedTask;
     }
@@ -93,8 +96,8 @@ public class BakeryApiFactory : WebApplicationFactory<Program>
         {
             services.RemoveAll<DbContextOptions<AppDbContext>>();
             services.AddDbContext<AppDbContext>(o => o.UseSqlite(_connection));
-            services.RemoveAll<IEmailSender>();
-            services.AddSingleton<IEmailSender>(Email);
+            services.RemoveAll<IEmailService>();
+            services.AddSingleton<IEmailService>(Email);
         });
     }
 

@@ -17,7 +17,9 @@ public interface IOrderService
     Task<OrderDto> GetForCustomerAsync(Guid customerId, int orderId, CancellationToken ct);
     Task<PagedResult<OrderSummaryDto>> ListAllAsync(OrderStatus? status, DateTime? fromUtc, DateTime? toUtc, string? search, int page, int pageSize, CancellationToken ct);
     Task<OrderDto> GetAsync(int orderId, CancellationToken ct);
-    Task<OrderDto> UpdateStatusAsync(int orderId, OrderStatus newStatus, CancellationToken ct);
+    Task<OrderDto> UpdateStatusAsync(int orderId, OrderStatus newStatus, string? remarks, string changedBy, CancellationToken ct);
+    Task<OrderDto> UpdateAsync(int orderId, UpdateOrderRequest request, string changedBy, CancellationToken ct);
+    Task<IReadOnlyList<OrderStatusHistoryDto>> GetHistoryAsync(int orderId, CancellationToken ct);
 }
 
 public sealed class OrderService : IOrderService
@@ -29,7 +31,8 @@ public sealed class OrderService : IOrderService
     private readonly IAddressRepository _addresses;
     private readonly IProductRepository _products;
     private readonly IIdentityService _identity;
-    private readonly INotificationService _notifications;
+    private readonly IEmailNotificationService _notifications;
+    private readonly OrderStatusProcessor _statusProcessor;
     private readonly IUnitOfWork _uow;
     private readonly DeliveryOptions _delivery;
     private readonly TimeProvider _clock;
@@ -41,7 +44,8 @@ public sealed class OrderService : IOrderService
         IAddressRepository addresses,
         IProductRepository products,
         IIdentityService identity,
-        INotificationService notifications,
+        IEmailNotificationService notifications,
+        OrderStatusProcessor statusProcessor,
         IUnitOfWork uow,
         IOptions<DeliveryOptions> delivery,
         TimeProvider clock,
@@ -53,6 +57,7 @@ public sealed class OrderService : IOrderService
         _products = products;
         _identity = identity;
         _notifications = notifications;
+        _statusProcessor = statusProcessor;
         _uow = uow;
         _delivery = delivery.Value;
         _clock = clock;
@@ -142,7 +147,9 @@ public sealed class OrderService : IOrderService
             cart.Items.Clear();
             cart.UpdatedAt = Now;
 
-            await _notifications.QueueOrderPlacedAsync(newOrder, token);
+            // Save first so the order has its id, then queue the emails; both commit atomically with the transaction.
+            await _uow.SaveChangesAsync(token);
+            await _notifications.QueueOrderPlacedAsync(newOrder, products.Values.ToList(), token);
             await _uow.SaveChangesAsync(token);
             return newOrder;
         }, ct);
@@ -173,22 +180,14 @@ public sealed class OrderService : IOrderService
     public async Task<OrderDto> GetAsync(int orderId, CancellationToken ct) =>
         OrderMapping.ToDto(await _orders.GetByIdAsync(orderId, track: false, ct) ?? throw new NotFoundException("Order not found."));
 
-    public async Task<OrderDto> UpdateStatusAsync(int orderId, OrderStatus newStatus, CancellationToken ct)
+    public async Task<OrderDto> UpdateStatusAsync(int orderId, OrderStatus newStatus, string? remarks, string changedBy, CancellationToken ct)
     {
         var order = await _uow.ExecuteInTransactionAsync(async token =>
         {
             var existing = await _orders.GetByIdAsync(orderId, track: true, token) ?? throw new NotFoundException("Order not found.");
-            var restock = existing.ChangeStatus(newStatus, Now);
 
-            if (restock)
-            {
-                // Cancelling returns reserved stock. The order's concurrency token makes sure this only commits once.
-                foreach (var item in existing.Items.OrderBy(i => i.ProductId))
-                {
-                    await _products.IncrementStockAsync(item.ProductId, item.Quantity, Now, token);
-                }
-            }
-
+            // History, stock return and the customer email are saved together with the status change, or not at all.
+            await _statusProcessor.ApplyAsync(existing, newStatus, changedBy, remarks, notifyCustomer: true, token);
             await _uow.SaveChangesAsync(token);
             return existing;
         }, ct);
@@ -196,6 +195,151 @@ public sealed class OrderService : IOrderService
         _logger.LogInformation("Order {OrderNumber} moved to {Status}", order.OrderNumber, order.OrderStatus);
         return OrderMapping.ToDto(order);
     }
+
+    public async Task<OrderDto> UpdateAsync(int orderId, UpdateOrderRequest request, string changedBy, CancellationToken ct)
+    {
+        var (order, changed) = await _uow.ExecuteInTransactionAsync(async token =>
+        {
+            var existing = await _orders.GetByIdAsync(orderId, track: true, token) ?? throw new NotFoundException("Order not found.");
+            if (!existing.IsModifiable)
+            {
+                throw new BusinessRuleException($"A {existing.OrderStatus} order cannot be modified.");
+            }
+
+            var before = OrderSnapshot.From(existing);
+            var stockDelta = new Dictionary<int, int>();
+
+            if (request.Items is not null)
+            {
+                await ApplyItemChangesAsync(existing, request.Items, stockDelta, token);
+            }
+
+            if (request.DeliveryAddress is not null)
+            {
+                var a = request.DeliveryAddress;
+                existing.ChangeDeliveryAddress(new AddressSnapshot(
+                    a.AddressLine1.Trim(), NullIfBlank(a.AddressLine2), a.City.Trim(), a.State.Trim(), a.Pincode.Trim(),
+                    NullIfBlank(a.Landmark), a.AddressType.ToString()));
+            }
+
+            if (request.DeliveryCharge.HasValue)
+            {
+                existing.ChangeDeliveryCharge(request.DeliveryCharge.Value);
+            }
+
+            // Re-submitting an identical edit changes nothing, so nothing is saved and no email is sent.
+            if (OrderSnapshot.From(existing).IsEquivalentTo(before))
+            {
+                return (existing, false);
+            }
+
+            foreach (var (productId, delta) in stockDelta.Where(d => d.Value != 0).OrderBy(d => d.Key))
+            {
+                if (delta < 0)
+                {
+                    await _products.IncrementStockAsync(productId, -delta, Now, token);
+                }
+                else if (!await _products.TryDecrementStockAsync(productId, delta, Now, token))
+                {
+                    var name = existing.Items.First(i => i.ProductId == productId).ProductNameSnapshot;
+                    throw new ConflictException($"Insufficient stock for '{name}'.");
+                }
+            }
+
+            existing.RecordModification(changedBy, string.IsNullOrWhiteSpace(request.Reason) ? "Order modified" : request.Reason, Now);
+            await _notifications.QueueOrderModifiedAsync(existing, before, request.Reason?.Trim(), Now, token);
+            await _uow.SaveChangesAsync(token);
+            return (existing, true);
+        }, ct);
+
+        if (changed)
+        {
+            _logger.LogInformation("Order {OrderNumber} modified by admin, new total {Total}", order.OrderNumber, order.TotalAmount);
+        }
+
+        return OrderMapping.ToDto(order);
+    }
+
+    public async Task<IReadOnlyList<OrderStatusHistoryDto>> GetHistoryAsync(int orderId, CancellationToken ct)
+    {
+        if (await _orders.GetByIdAsync(orderId, track: false, ct) is null) throw new NotFoundException("Order not found.");
+
+        return (await _orders.GetHistoryAsync(orderId, ct))
+            .Select(h => new OrderStatusHistoryDto(h.PreviousStatus, h.NewStatus, h.ChangedBy, h.Remarks, h.ChangedAt))
+            .ToList();
+    }
+
+    /// <summary>Updates kept lines, adds new product lines, then drops lines that were left out (in that order, so an order never becomes empty mid-way).</summary>
+    private async Task ApplyItemChangesAsync(
+        Order order, List<UpdateOrderItemRequest> items, Dictionary<int, int> stockDelta, CancellationToken ct)
+    {
+        var existingIds = order.Items.Select(i => i.Id).ToHashSet();
+        var unknown = items.Where(i => i.ItemId.HasValue && !existingIds.Contains(i.ItemId.Value)).Select(i => i.ItemId!.Value).ToList();
+        if (unknown.Count > 0)
+        {
+            throw new RequestValidationException("items", $"Order item(s) {string.Join(", ", unknown)} do not belong to this order.");
+        }
+
+        var newLines = items.Where(i => i.ProductId.HasValue).ToList();
+        var products = newLines.Count == 0
+            ? new Dictionary<int, Product>()
+            : (await _products.GetByIdsAsync(newLines.Select(l => l.ProductId!.Value).Distinct().ToList(), ct)).ToDictionary(p => p.Id);
+
+        void AddDelta(int productId, int delta) =>
+            stockDelta[productId] = stockDelta.GetValueOrDefault(productId) + delta;
+
+        foreach (var line in order.Items.ToList())
+        {
+            var requested = items.FirstOrDefault(i => i.ItemId == line.Id);
+            if (requested is null) continue;
+
+            if (requested.Quantity != line.Quantity)
+            {
+                AddDelta(line.ProductId, requested.Quantity - line.Quantity);
+                order.ChangeItemQuantity(line, requested.Quantity);
+            }
+
+            // null keeps the current instructions; blank clears them.
+            if (requested.SpecialInstructions is not null)
+            {
+                line.SpecialInstructions = NullIfBlank(requested.SpecialInstructions);
+            }
+        }
+
+        foreach (var line in newLines)
+        {
+            if (!products.TryGetValue(line.ProductId!.Value, out var product) || !product.IsAvailable)
+            {
+                throw new BusinessRuleException($"Product {line.ProductId} is not available.");
+            }
+
+            var evaluation = CustomisationRules.Evaluate(product, line.OptionIds ?? new List<int>(), line.SpecialInstructions);
+            if (!evaluation.IsValid)
+            {
+                throw new BusinessRuleException(string.Join(" ", evaluation.Errors));
+            }
+
+            order.AddItem(
+                product.Id,
+                product.Name,
+                product.Price,
+                line.Quantity,
+                string.Join(", ", product.Ingredients.OrderBy(i => i.SortOrder).Select(i => i.Name)),
+                OrderMapping.SerializeCustomisations(evaluation.Selections),
+                NullIfBlank(line.SpecialInstructions));
+            AddDelta(product.Id, line.Quantity);
+        }
+
+        var keptIds = items.Where(i => i.ItemId.HasValue).Select(i => i.ItemId!.Value).ToHashSet();
+        foreach (var line in order.Items.Where(i => i.Id != 0 && !keptIds.Contains(i.Id)).ToList())
+        {
+            AddDelta(line.ProductId, -line.Quantity);
+            order.RemoveItem(line);
+            _orders.RemoveItem(line);
+        }
+    }
+
+    private static string? NullIfBlank(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
     private async Task<string> GenerateOrderNumberAsync(CancellationToken ct)
     {

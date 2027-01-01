@@ -14,6 +14,11 @@ public static class ClaimsPrincipalExtensions
 
     public static string? GetTokenId(this ClaimsPrincipal user) => user.FindFirstValue("jti");
 
+    /// <summary>The authenticated user's email from the validated JWT; never taken from a request body.</summary>
+    public static string GetEmail(this ClaimsPrincipal user) =>
+        user.FindFirstValue("email") ?? user.FindFirstValue(ClaimTypes.Email)
+        ?? throw new UnauthorizedAccessException("Authenticated token does not carry an email.");
+
     public static DateTime GetTokenExpiryUtc(this ClaimsPrincipal user) =>
         long.TryParse(user.FindFirstValue("exp"), out var exp)
             ? DateTimeOffset.FromUnixTimeSeconds(exp).UtcDateTime

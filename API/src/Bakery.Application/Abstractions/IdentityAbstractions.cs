@@ -7,7 +7,10 @@ public sealed record UserInfo(
     string MobileNumber,
     IReadOnlyList<string> Roles,
     string SecurityStamp,
-    bool MustChangePassword = false);
+    bool MustChangePassword = false,
+    bool ProductUpdatesOptIn = false);
+
+public sealed record ProductUpdateSubscriber(Guid Id, string FullName, string Email);
 
 public sealed record IdentityOperationResult(bool Succeeded, IReadOnlyList<string> Errors)
 {
@@ -31,7 +34,7 @@ public interface IIdentityService
 {
     /// <summary>Creates a user that is always placed in the Customer role.</summary>
     Task<(IdentityOperationResult Result, UserInfo? User)> RegisterCustomerAsync(
-        string fullName, string email, string mobileNumber, string password, CancellationToken ct);
+        string fullName, string email, string mobileNumber, string password, bool productUpdatesOptIn, CancellationToken ct);
 
     Task<CredentialCheckResult> CheckCredentialsAsync(string email, string password, CancellationToken ct);
     Task<UserInfo?> GetByIdAsync(Guid userId, CancellationToken ct);
@@ -41,6 +44,11 @@ public interface IIdentityService
     Task<IdentityOperationResult> ResetPasswordAsync(string email, string token, string newPassword, CancellationToken ct);
     Task<IdentityOperationResult> ChangePasswordAsync(Guid userId, string currentPassword, string newPassword, CancellationToken ct);
     Task<bool> IsSecurityStampCurrentAsync(Guid userId, string securityStamp, CancellationToken ct);
+
+    Task SetProductUpdatesOptInAsync(Guid userId, bool optIn, CancellationToken ct);
+
+    /// <summary>Active customers who explicitly opted in to product update emails.</summary>
+    Task<IReadOnlyList<ProductUpdateSubscriber>> GetProductUpdateSubscribersAsync(CancellationToken ct);
 }
 
 public sealed record AccessToken(string Token, string TokenId, DateTime ExpiresAtUtc);

@@ -10,6 +10,7 @@ public interface IAuthService
     Task<AuthResponse> RegisterAsync(RegisterRequest request, CancellationToken ct);
     Task<AuthResponse> LoginAsync(LoginRequest request, CancellationToken ct);
     Task<ProfileDto> GetProfileAsync(Guid userId, CancellationToken ct);
+    Task<ProfileDto> UpdatePreferencesAsync(Guid userId, UpdatePreferencesRequest request, CancellationToken ct);
     Task<AuthResponse> ChangePasswordAsync(Guid userId, ChangePasswordRequest request, CancellationToken ct);
     Task LogoutAsync(string tokenId, DateTime expiresAtUtc, CancellationToken ct);
     Task ForgotPasswordAsync(ForgotPasswordRequest request, CancellationToken ct);
@@ -21,14 +22,14 @@ public sealed class AuthService : IAuthService
     private readonly IIdentityService _identity;
     private readonly IJwtTokenService _jwt;
     private readonly ITokenRevocationService _revocation;
-    private readonly INotificationService _notifications;
+    private readonly IEmailNotificationService _notifications;
     private readonly ILogger<AuthService> _logger;
 
     public AuthService(
         IIdentityService identity,
         IJwtTokenService jwt,
         ITokenRevocationService revocation,
-        INotificationService notifications,
+        IEmailNotificationService notifications,
         ILogger<AuthService> logger)
     {
         _identity = identity;
@@ -56,7 +57,7 @@ public sealed class AuthService : IAuthService
             throw new ConflictException("An account with this mobile number already exists.");
         }
 
-        var (result, user) = await _identity.RegisterCustomerAsync(request.FullName.Trim(), email, mobile, request.Password, ct);
+        var (result, user) = await _identity.RegisterCustomerAsync(request.FullName.Trim(), email, mobile, request.Password, request.ProductUpdatesOptIn, ct);
         if (!result.Succeeded || user is null)
         {
             throw new RequestValidationException("Registration", result.Errors.Count > 0
@@ -88,6 +89,12 @@ public sealed class AuthService : IAuthService
     {
         var user = await _identity.GetByIdAsync(userId, ct) ?? throw new NotFoundException("User not found.");
         return ToProfile(user);
+    }
+
+    public async Task<ProfileDto> UpdatePreferencesAsync(Guid userId, UpdatePreferencesRequest request, CancellationToken ct)
+    {
+        await _identity.SetProductUpdatesOptInAsync(userId, request.ProductUpdates, ct);
+        return await GetProfileAsync(userId, ct);
     }
 
     public async Task<AuthResponse> ChangePasswordAsync(Guid userId, ChangePasswordRequest request, CancellationToken ct)
@@ -138,5 +145,5 @@ public sealed class AuthService : IAuthService
     }
 
     private static ProfileDto ToProfile(UserInfo user) =>
-        new(user.Id, user.FullName, user.Email, user.MobileNumber, user.Roles, user.MustChangePassword);
+        new(user.Id, user.FullName, user.Email, user.MobileNumber, user.Roles, user.MustChangePassword, user.ProductUpdatesOptIn);
 }

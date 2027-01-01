@@ -15,8 +15,13 @@ namespace Bakery.API.Controllers;
 public sealed class OrdersController : ControllerBase
 {
     private readonly IOrderService _orders;
+    private readonly IOrderRequestService _requests;
 
-    public OrdersController(IOrderService orders) => _orders = orders;
+    public OrdersController(IOrderService orders, IOrderRequestService requests)
+    {
+        _orders = orders;
+        _requests = requests;
+    }
 
     /// <summary>Places an order from the customer's cart. Prices, totals and stock are all verified server-side.</summary>
     [HttpPost]
@@ -31,12 +36,34 @@ public sealed class OrdersController : ControllerBase
 
     /// <summary>Order history of the signed-in customer, newest first.</summary>
     [HttpGet]
+    [HttpGet("my-orders")]
     public async Task<ActionResult<PagedResult<OrderSummaryDto>>> List([FromQuery] int page = 1, [FromQuery] int pageSize = 20, CancellationToken ct = default) =>
         Ok(await _orders.ListForCustomerAsync(User.GetUserId(), page, pageSize, ct));
 
     [HttpGet("{id:int}")]
     public async Task<ActionResult<OrderDto>> Get(int id, CancellationToken ct) =>
         Ok(await _orders.GetForCustomerAsync(User.GetUserId(), id, ct));
+
+    /// <summary>Asks the bakery to cancel an order. The order is NOT cancelled until the admin approves.</summary>
+    [HttpPost("{id:int}/cancellation-request")]
+    [ProducesResponseType(typeof(OrderRequestDto), StatusCodes.Status201Created)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    public async Task<ActionResult<OrderRequestDto>> RequestCancellation(int id, [FromBody] SubmitOrderRequestRequest request, CancellationToken ct) =>
+        StatusCode(StatusCodes.Status201Created,
+            await _requests.SubmitAsync(User.GetUserId(), id, OrderRequestType.Cancellation, request, ct));
+
+    /// <summary>Asks the bakery to change an order. Nothing changes until the admin acts on the request.</summary>
+    [HttpPost("{id:int}/modification-request")]
+    [ProducesResponseType(typeof(OrderRequestDto), StatusCodes.Status201Created)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    public async Task<ActionResult<OrderRequestDto>> RequestModification(int id, [FromBody] SubmitOrderRequestRequest request, CancellationToken ct) =>
+        StatusCode(StatusCodes.Status201Created,
+            await _requests.SubmitAsync(User.GetUserId(), id, OrderRequestType.Modification, request, ct));
+
+    /// <summary>The signed-in customer's cancellation and modification requests for one of their orders.</summary>
+    [HttpGet("{id:int}/requests")]
+    public async Task<ActionResult<IReadOnlyList<OrderRequestDto>>> ListRequests(int id, CancellationToken ct) =>
+        Ok(await _requests.ListForCustomerAsync(User.GetUserId(), id, ct));
 }
 
 [ApiController]
@@ -46,11 +73,16 @@ public sealed class OrdersController : ControllerBase
 public sealed class AdminController : ControllerBase
 {
     private readonly IOrderService _orders;
+    private readonly IOrderRequestService _requests;
+    private readonly IEmailHistoryService _emailHistory;
     private readonly IDashboardService _dashboard;
 
-    public AdminController(IOrderService orders, IDashboardService dashboard)
+    public AdminController(
+        IOrderService orders, IOrderRequestService requests, IEmailHistoryService emailHistory, IDashboardService dashboard)
     {
         _orders = orders;
+        _requests = requests;
+        _emailHistory = emailHistory;
         _dashboard = dashboard;
     }
 
@@ -64,10 +96,47 @@ public sealed class AdminController : ControllerBase
     public async Task<ActionResult<OrderDto>> GetOrder(int id, CancellationToken ct) =>
         Ok(await _orders.GetAsync(id, ct));
 
-    /// <summary>Moves an order along Pending → Confirmed → Preparing → Ready → OutForDelivery → Delivered (or Cancelled).</summary>
+    /// <summary>
+    /// Moves an order along Pending → Confirmed → Preparing → Ready → OutForDelivery → Delivered (or Cancelled)
+    /// and emails the customer. PATCH is kept for existing clients.
+    /// </summary>
+    [HttpPut("orders/{id:int}/status")]
     [HttpPatch("orders/{id:int}/status")]
     public async Task<ActionResult<OrderDto>> UpdateStatus(int id, [FromBody] UpdateOrderStatusRequest request, CancellationToken ct) =>
-        Ok(await _orders.UpdateStatusAsync(id, request.Status, ct));
+        Ok(await _orders.UpdateStatusAsync(id, request.Status, request.Remarks, User.GetEmail(), ct));
+
+    /// <summary>Edits items, delivery address or delivery charge of an open order and emails the customer the changes.</summary>
+    [HttpPut("orders/{id:int}")]
+    [ProducesResponseType(typeof(OrderDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    [ProducesResponseType(StatusCodes.Status422UnprocessableEntity)]
+    public async Task<ActionResult<OrderDto>> UpdateOrder(int id, [FromBody] UpdateOrderRequest request, CancellationToken ct) =>
+        Ok(await _orders.UpdateAsync(id, request, User.GetEmail(), ct));
+
+    /// <summary>Audit trail of an order: creation, status changes and admin edits.</summary>
+    [HttpGet("orders/{id:int}/history")]
+    public async Task<ActionResult<IReadOnlyList<OrderStatusHistoryDto>>> GetHistory(int id, CancellationToken ct) =>
+        Ok(await _orders.GetHistoryAsync(id, ct));
+
+    /// <summary>Customer cancellation/modification requests for an order.</summary>
+    [HttpGet("orders/{id:int}/requests")]
+    public async Task<ActionResult<IReadOnlyList<OrderRequestDto>>> ListRequests(int id, CancellationToken ct) =>
+        Ok(await _requests.ListForAdminAsync(id, ct));
+
+    /// <summary>Approves or rejects a customer request and emails the customer the decision. Approving a cancellation cancels the order.</summary>
+    [HttpPut("orders/{id:int}/requests/{requestId:int}")]
+    [ProducesResponseType(typeof(OrderRequestDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    public async Task<ActionResult<OrderRequestDto>> DecideRequest(
+        int id, int requestId, [FromBody] DecideOrderRequestRequest request, CancellationToken ct) =>
+        Ok(await _requests.DecideAsync(id, requestId, request, User.GetEmail(), ct));
+
+    /// <summary>Email delivery log (status, attempts, errors). Message bodies are never returned.</summary>
+    [HttpGet("email-notifications")]
+    public async Task<ActionResult<PagedResult<EmailNotificationDto>>> ListEmailNotifications(
+        [FromQuery] int? orderId, [FromQuery] EmailStatus? status,
+        [FromQuery] int page = 1, [FromQuery] int pageSize = 20, CancellationToken ct = default) =>
+        Ok(await _emailHistory.ListAsync(orderId, status, page, pageSize, ct));
 
     [HttpGet("dashboard")]
     public async Task<ActionResult<DashboardDto>> Dashboard(CancellationToken ct) =>

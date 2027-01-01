@@ -1,4 +1,5 @@
 using Bakery.Application.Abstractions;
+using Bakery.Application.Common;
 using Microsoft.EntityFrameworkCore;
 
 namespace Bakery.Infrastructure.Persistence;
@@ -11,7 +12,20 @@ internal sealed class UnitOfWork : IUnitOfWork
 
     public Task<int> SaveChangesAsync(CancellationToken ct) => _db.SaveChangesAsync(ct);
 
-    public Task<T> ExecuteInTransactionAsync<T>(Func<CancellationToken, Task<T>> operation, CancellationToken ct)
+    public async Task<T> ExecuteInTransactionAsync<T>(Func<CancellationToken, Task<T>> operation, CancellationToken ct)
+    {
+        try
+        {
+            return await RunAsync(operation, ct);
+        }
+        catch (DbUpdateException ex) when (ex is not DbUpdateConcurrencyException && IsUniqueViolation(ex))
+        {
+            // Two identical requests raced and the database's unique index let only one through.
+            throw new ConflictException("This request conflicts with an existing record. Please refresh and try again.");
+        }
+    }
+
+    private Task<T> RunAsync<T>(Func<CancellationToken, Task<T>> operation, CancellationToken ct)
     {
         var strategy = _db.Database.CreateExecutionStrategy();
         return strategy.ExecuteAsync(async () =>
@@ -32,5 +46,20 @@ internal sealed class UnitOfWork : IUnitOfWork
                 throw;
             }
         });
+    }
+
+    private static bool IsUniqueViolation(DbUpdateException ex)
+    {
+        for (var inner = ex.InnerException; inner is not null; inner = inner.InnerException)
+        {
+            // SQL Server: error 2601/2627 ("duplicate key"); SQLite (tests): "UNIQUE constraint failed".
+            if (inner.Message.Contains("duplicate key", StringComparison.OrdinalIgnoreCase) ||
+                inner.Message.Contains("UNIQUE constraint failed", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

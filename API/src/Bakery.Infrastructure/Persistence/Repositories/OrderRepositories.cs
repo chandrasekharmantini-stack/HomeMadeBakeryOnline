@@ -62,6 +62,38 @@ internal sealed class OrderRepository : IOrderRepository
 
     public Task<bool> OrderNumberExistsAsync(string orderNumber, CancellationToken ct) =>
         _db.Orders.AnyAsync(o => o.OrderNumber == orderNumber, ct);
+
+    public void RemoveItem(OrderItem item) => _db.OrderItems.Remove(item);
+
+    public async Task<IReadOnlyList<OrderStatusHistory>> GetHistoryAsync(int orderId, CancellationToken ct) =>
+        await _db.OrderStatusHistories.AsNoTracking()
+            .Where(h => h.OrderId == orderId)
+            .OrderBy(h => h.ChangedAt).ThenBy(h => h.Id)
+            .ToListAsync(ct);
+}
+
+internal sealed class OrderRequestRepository : IOrderRequestRepository
+{
+    private readonly AppDbContext _db;
+
+    public OrderRequestRepository(AppDbContext db) => _db = db;
+
+    public void Add(OrderChangeRequest request) => _db.OrderChangeRequests.Add(request);
+
+    public Task<OrderChangeRequest?> GetAsync(int orderId, int requestId, bool track, CancellationToken ct)
+    {
+        var query = _db.OrderChangeRequests.Where(r => r.Id == requestId && r.OrderId == orderId);
+        return (track ? query : query.AsNoTracking()).FirstOrDefaultAsync(ct);
+    }
+
+    public Task<bool> HasPendingAsync(int orderId, OrderRequestType type, CancellationToken ct) =>
+        _db.OrderChangeRequests.AnyAsync(r => r.OrderId == orderId && r.Type == type && r.Status == OrderRequestStatus.Pending, ct);
+
+    public async Task<IReadOnlyList<OrderChangeRequest>> ListForOrderAsync(int orderId, CancellationToken ct) =>
+        await _db.OrderChangeRequests.AsNoTracking()
+            .Where(r => r.OrderId == orderId)
+            .OrderByDescending(r => r.CreatedAt).ThenByDescending(r => r.Id)
+            .ToListAsync(ct);
 }
 
 internal sealed class DashboardRepository : IDashboardRepository

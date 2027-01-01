@@ -153,12 +153,12 @@ public class ImageSignatureTests
     public void RejectsEverythingElse(byte[] data) => Assert.Null(ImageSignature.DetectContentType(data));
 }
 
-public class OutboxMessageTests
+public class EmailNotificationTests
 {
     private static readonly DateTime Now = new(2026, 1, 1, 10, 0, 0, DateTimeKind.Utc);
 
-    private static OutboxMessage New(OutboxMessageType type = OutboxMessageType.OrderConfirmationCustomer) =>
-        OutboxMessage.Create(type, "a@b.com", "s", "body", Guid.NewGuid().ToString(), Now);
+    private static EmailNotification New(EmailNotificationType type = EmailNotificationType.OrderConfirmationCustomer) =>
+        EmailNotification.Create(type, EmailRecipientType.Customer, "a@b.com", "s", "body", Guid.NewGuid().ToString(), null, Now);
 
     [Fact]
     public void Failures_BackOffExponentially_ThenGiveUp()
@@ -170,24 +170,24 @@ public class OutboxMessageTests
         Assert.Equal(Now.AddMinutes(1), message.NextAttemptAt);
         message.MarkFailed("boom", Now, 3, delay);
         Assert.Equal(Now.AddMinutes(2), message.NextAttemptAt);
-        Assert.Null(message.FailedAt);
+        Assert.Equal(EmailStatus.Pending, message.Status);
 
         message.MarkFailed("boom", Now, 3, delay);
-        Assert.NotNull(message.FailedAt);
+        Assert.Equal(EmailStatus.Failed, message.Status);
         Assert.Equal(3, message.AttemptCount);
     }
 
     [Fact]
     public void MarkSent_ClearsSecretsFromPasswordResetMessages()
     {
-        var reset = New(OutboxMessageType.PasswordReset);
+        var reset = New(EmailNotificationType.PasswordReset);
         reset.MarkSent(Now);
         Assert.Equal(string.Empty, reset.Body);
 
         var order = New();
         order.MarkSent(Now);
         Assert.Equal("body", order.Body);
-        Assert.NotNull(order.ProcessedAt);
+        Assert.Equal(EmailStatus.Sent, order.Status);
     }
 }
 

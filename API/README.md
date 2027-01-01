@@ -1,7 +1,7 @@
 # Homemade Bakery – Backend API
 
 ASP.NET Core 8 Web API (Clean Architecture) for a small home-bakery online shop: biscuits and cakes, per-product customisation,
-cart, addresses, cash-on-delivery orders, e-mail notifications through an outbox, and an admin dashboard.
+cart, addresses, cash-on-delivery orders, automated two-way e-mail notifications (admin ↔ customers) through a durable database-backed queue, and an admin dashboard.
 
 * Endpoint reference: [docs/API.md](docs/API.md) · OpenAPI contract: [docs/openapi.v1.json](docs/openapi.v1.json) · Swagger UI: `/swagger` (Development)
 
@@ -10,9 +10,9 @@ cart, addresses, cash-on-delivery orders, e-mail notifications through an outbox
 ```
 Bakery.slnx
 src/
-  Bakery.Domain          Entities + business rules (Product, Order status flow, Cart merge, Outbox backoff, address snapshot)
+  Bakery.Domain          Entities + business rules (Product, Order status flow, Cart merge, order audit history, change requests, email queue backoff, address snapshot)
   Bakery.Application     DTOs, FluentValidation validators, service interfaces + implementations, repository abstractions
-  Bakery.Infrastructure  EF Core (SQL Server), migrations, repositories, Identity, JWT, SMTP (MailKit), outbox worker, image storage
+  Bakery.Infrastructure  EF Core (SQL Server), migrations, repositories, Identity, JWT, SMTP (MailKit `EmailService`), background email worker, image storage
   Bakery.API             Controllers, JWT auth, exception middleware, Swagger, rate limiting, Serilog, static image hosting
 tests/
   Bakery.Tests           xUnit unit tests + HTTP integration tests (WebApplicationFactory, SQLite in-memory, fake SMTP)
@@ -74,6 +74,8 @@ dotnet ef migrations script --idempotent -p src\Bakery.Infrastructure -s src\Bak
 The initial migration (`20261226124823_InitialCreate`) creates the Identity tables plus categories (seeded), products, ingredients, images,
 customisation groups/options, carts, addresses (filtered unique index = one default per customer), orders, order items, outbox and
 revoked tokens, with `decimal(18,2)` money columns and non-negative price/stock check constraints.
+`20261227025100_EmailNotificationsAndOrderRequests` turns the outbox into `EmailNotifications` (existing rows are copied, not lost) and adds
+`OrderStatusHistories`, `OrderChangeRequests` and the customer product-update opt-in flag.
 
 ## Configuration
 
@@ -88,8 +90,8 @@ Everything is bound from configuration; override any key with user-secrets, envi
 | `Catalog:InitialProducts` | Starter products (`Name`, `Category`, `Unit`); no prices or quantities |
 | `Database` | `Initialization` = `Migrate` \| `EnsureCreated` \| `None`; `SeedData` (true) |
 | `Email` | `Host`, `Port` (587), `UseTls` (true), `Username`, `Password`, `FromAddress`, `FromName` |
-| `Notifications` | `AdminEmail`, `FrontendBaseUrl` (reset links), `BusinessName` |
-| `Outbox` | `Enabled`, `PollIntervalSeconds` (10), `BatchSize` (20), `MaxAttempts` (6), `BaseRetryDelaySeconds` (60), `LockSeconds` (300) |
+| `Notifications` | `AdminEmail` (only admin recipient), `FrontendBaseUrl` (links in emails), `BusinessName`, `ContactEmail`, `ContactPhone` (email footer), `PublicApiBaseUrl` (enables product images in admin emails), `TimeZoneId` (`Asia/Kolkata`) / `TimeZoneLabel` (`IST`), `ProductEvents:{Enabled, ProductCreated, PriceChanged, AvailabilityChanged}` (true) and `StockUpdated` (false) |
+| `Outbox` (email queue worker) | `Enabled`, `PollIntervalSeconds` (10), `BatchSize` (20), `MaxAttempts` (6), `BaseRetryDelaySeconds` (60), `LockSeconds` (300) |
 | `Delivery` | `FlatCharge` (40), `FreeDeliveryThreshold` (500) |
 | `ImageUpload` | `MaxFileSizeBytes` (2 MB), `MaxImagesPerProduct` (5), `StorageRoot` (`uploads`), `PublicBasePath` (`/uploads`) |
 | `Cors:AllowedOrigins` | Angular origin(s), e.g. `http://localhost:4200` |
@@ -107,6 +109,7 @@ AdminSeed__Email=owner@yourbakery.com
 AdminSeed__Password=<secret>
 Email__Host=smtp.example.com  Email__Username=...  Email__Password=<secret>  Email__FromAddress=orders@yourbakery.com
 Notifications__AdminEmail=owner@yourbakery.com
+Notifications__PublicApiBaseUrl=https://api.yourbakery.com
 Notifications__FrontendBaseUrl=https://shop.yourbakery.com
 Cors__AllowedOrigins__0=https://shop.yourbakery.com
 Database__Initialization=Migrate        # or run `dotnet ef database update` / the SQL script as a release step
@@ -122,7 +125,7 @@ dotnet build Bakery.slnx
 dotnet test  Bakery.slnx
 ```
 
-Latest result: **Build succeeded (0 warnings, 0 errors); 148 tests passed, 0 failed.**
+Latest result: **Build succeeded (0 warnings, 0 errors); 176 tests passed, 0 failed.**
 
 Tests use SQLite in-memory (via `WebApplicationFactory`) and a fake SMTP sender, so no external services are needed. Coverage:
 
@@ -136,7 +139,8 @@ Tests use SQLite in-memory (via `WebApplicationFactory`) and a fake SMTP sender,
 | Cart (server-side totals/delivery, merge, stock, price injection, invalid items, ownership) | `CartTests`, `DeliveryPricingTests`, `CartDomainTests` |
 | Addresses (default handling, ownership, validation, limit) | `AddressTests` |
 | Checkout, snapshots/history preservation, atomic rollback, last-unit race, cancel/restock, status flow, dashboard | `OrderTests`, `OrderDomainTests` |
-| Email workflow (content, HTML encoding, failure ≠ lost order, retry/backoff, no duplicates, permanent failure, worker lock) | `OrderTests`, `OutboxMessageTests` |
+| Email queue (content, HTML encoding, failure ≠ lost order, retry/backoff, no duplicates, permanent failure, worker lock) | `OrderTests`, `EmailNotificationTests` |
+| Two-way notifications: order placed (admin + customer), every status, cancellation, admin edits (before/after, stock), customer requests + approve/reject, product opt-in, audit trail, email log, SMTP-password redaction, admin-only access | `OrderEmailTests` |
 
 Additionally verified manually against a real **SQL Server LocalDB** database (then removed): migrations applied from scratch, admin seeded,
 **15 parallel checkouts of a 5-unit product → exactly 5 orders succeeded, 10 got 409, stock ended at 0**, and real SMTP delivery through MailKit
@@ -158,7 +162,7 @@ Additionally verified manually against a real **SQL Server LocalDB** database (t
 ## Design decisions worth knowing
 
 * **Stock**: one atomic conditional `UPDATE` per product inside the checkout transaction (plus a DB check constraint) – no oversell under concurrency.
-* **Outbox**: at-least-once delivery with deduplication keys and message locks; a crash between "SMTP accepted" and "marked sent" could in theory resend one email.
+* **Email queue** (`EmailNotifications`, the transactional outbox): at-least-once delivery with deduplication keys and message locks; a crash between "SMTP accepted" and "marked sent" could in theory resend one email.
 * **Soft delete** for products so historical orders/carts stay intact.
 * **Payment**: only `CashOnDelivery` is implemented (marked `Paid` on delivery); `PaymentMethod`/`PaymentStatus` are ready for an online gateway.
 * No refresh tokens: short-lived access tokens, re-login on expiry.
