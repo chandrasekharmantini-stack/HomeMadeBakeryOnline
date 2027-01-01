@@ -1,0 +1,94 @@
+name: Build and deploy to Azure
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: deploy-main
+  cancel-in-progress: false
+
+jobs:
+  api:
+    name: API - test, publish, deploy
+    if: ${{ vars.AZURE_WEBAPP_NAME != '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Test
+        run: dotnet test API/Bakery.slnx --configuration Release
+
+      - name: Publish
+        run: dotnet publish API/src/Bakery.API/Bakery.API.csproj --configuration Release --output ${{ github.workspace }}/publish
+
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Deploy to App Service
+        uses: azure/webapps-deploy@v3
+        with:
+          app-name: ${{ vars.AZURE_WEBAPP_NAME }}
+          package: ${{ github.workspace }}/publish
+
+      - name: Smoke test
+        run: |
+          for i in $(seq 1 12); do
+            code=$(curl -s -o /dev/null -w "%{http_code}" "https://${{ vars.AZURE_WEBAPP_NAME }}.azurewebsites.net/health" || true)
+            echo "health -> $code"
+            [ "$code" = "200" ] && exit 0
+            sleep 15
+          done
+          exit 1
+
+  web:
+    name: Web - test, build, deploy
+    if: ${{ vars.AZURE_WEBAPP_NAME != '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: Front/package-lock.json
+
+      - name: Install
+        working-directory: Front
+        run: npm ci
+
+      - name: Point the app at the deployed API
+        working-directory: Front
+        run: |
+          cat > src/environments/environment.ts <<EOF
+          export const environment = {
+            production: true,
+            apiBaseUrl: 'https://${{ vars.AZURE_WEBAPP_NAME }}.azurewebsites.net',
+          };
+          EOF
+
+      - name: Build
+        working-directory: Front
+        run: npx ng build --configuration production
+
+      - name: Deploy to Static Web Apps
+        uses: Azure/static-web-apps-deploy@v1
+        with:
+          azure_static_web_apps_api_token: ${{ secrets.AZURE_STATIC_WEB_APPS_API_TOKEN }}
+          action: upload
+          app_location: Front/dist/homemade-bakery/browser
+          skip_app_build: true
+          skip_api_build: true
