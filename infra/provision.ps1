@@ -12,6 +12,7 @@ param(
     [string]$ResourceGroup = 'rg-homemadebakery',
     [string]$Location = 'centralindia',
     [string]$Repository = 'chandrasekharmantini-stack/HomeMadeBakeryOnline',
+    [Parameter(Mandatory)][string]$AdminEmail,
     [Parameter(Mandatory)][securestring]$EmailPassword,
     [Parameter(Mandatory)][securestring]$AdminSeedPassword
 )
@@ -41,6 +42,7 @@ $deployment = az deployment group create `
     --parameters location=$Location `
         sqlAdminPassword=$sqlPassword `
         jwtSigningKey=$jwtKey `
+        adminEmail=$AdminEmail `
         adminSeedPassword=(ConvertTo-PlainText $AdminSeedPassword) `
         emailPassword=(ConvertTo-PlainText $EmailPassword) `
     --query properties.outputs | ConvertFrom-Json

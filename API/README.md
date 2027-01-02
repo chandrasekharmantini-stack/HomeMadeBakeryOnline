@@ -112,10 +112,10 @@ AdminSeed__Email=owner@yourbakery.com       # bootstrap only; SQL ApplicationSet
 AdminSeed__Password=<secret>
 Email__Host=smtp.example.com  Email__Username=...  Email__Password=<secret>  Email__FromAddress=orders@yourbakery.com
 Notifications__PublicApiBaseUrl=https://api.yourbakery.com
-Notifications__FrontendBaseUrl=https://www.homemadebakery.com
+Notifications__FrontendBaseUrl=https://www.homemadebakery.in
 Cors__AllowedOrigins__0=https://victorious-dune-0ceb9bb00.5.azurestaticapps.net
-Cors__AllowedOrigins__1=https://www.homemadebakery.com
-Cors__AllowedOrigins__2=https://homemadebakery.com
+Cors__AllowedOrigins__1=https://www.homemadebakery.in
+Cors__AllowedOrigins__2=https://homemadebakery.in
 Database__Initialization=Migrate        # or run `dotnet ef database update` / the SQL script as a release step
 ```
 
@@ -123,11 +123,11 @@ Admin email changes use `PUT /api/admin/settings/admin-email` with `{ "email": "
 Customer; only the currently authorized admin can transfer the Admin role. The new admin must sign in again for a token with the new role.
 Public customer enquiries are accepted at `POST /api/contact/enquiries` and queued through the same durable email outbox.
 
-For the production frontend, use `https://homemadebakery.com` as the primary Static Web Apps custom domain and add `www` as a secondary
-hostname. Configure the root TXT validation record and apex alias/A record plus `www` CNAME in public DNS, then add both hostnames in
-Azure Static Web Apps; Azure provisions managed HTTPS after verification. The registrar must delegate to the Azure DNS nameservers if
-the Azure DNS zone is used. The API remains on its Azure App Service hostname unless a separate API custom domain is configured.
-`staticwebapp.config.json` retains the SPA fallback; it does not perform a host-based redirect from the generated Azure hostname.
+For production, `https://www.homemadebakery.in` is the intended primary hostname; keep the generated Azure hostname available until the
+custom domain has passed DNS validation and Azure managed HTTPS is active. Configure the apex and `www` hostnames in Azure Static Web Apps
+and create the Azure DNS records from the Static Web App's custom-domain instructions. If moving DNS hosting to Azure, copy and verify all
+existing mail records before changing the registrar's nameservers. The API remains on its Azure App Service hostname unless a separate API
+custom domain is configured. `staticwebapp.config.json` retains the SPA fallback.
 
 Production notes: persist ASP.NET Data Protection keys (password-reset tokens depend on them) when running more than one instance
 or in containers; put `uploads/` on durable storage (or swap `IImageStorage` for blob storage); terminate TLS in front of Kestrel.
