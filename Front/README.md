@@ -71,7 +71,21 @@ src/app/
 ## Production domain
 
 The production build uses the Azure App Service API URL in `src/environments/environment.ts`; development remains on localhost.
-`https://homemadebakery.com` and `https://www.homemadebakery.com` are configured as allowed production origins. The root hostname is intended
-to be primary, but it is not considered active until Azure verifies its TXT token, public DNS resolves to the Static Web App, and HTTPS succeeds.
-Azure Static Web Apps routing rules are path-based; the included `staticwebapp.config.json` keeps the SPA refresh/deep-link fallback and does not
-redirect the generated `azurestaticapps.net` hostname based on its host header.
+`https://www.homemadebakery.com` is the preferred production hostname; the root hostname and generated Azure hostname remain supported until the
+custom domain is verified. Production CORS allows all three origins. Email links use the `www` hostname. Azure Static Web Apps routing rules are
+path-based, so `staticwebapp.config.json` preserves SPA refresh/deep-link fallback while `index.html` redirects the root and generated Azure
+hostnames to `www` once that domain is active.
+
+The Azure DNS zone already contains an apex A alias to the Static Web App, an apex TXT validation record, and a `www` CNAME to
+`victorious-dune-0ceb9bb00.5.azurestaticapps.net`. At the registrar, delegate the domain to the zone's Azure nameservers:
+
+```text
+ns1-05.azure-dns.com
+ns2-05.azure-dns.net
+ns3-05.azure-dns.org
+ns4-05.azure-dns.info
+```
+
+Before changing nameservers, copy any other records required by the domain (for example, MX, DKIM, or verification records) into the Azure DNS
+zone. Then add `www.homemadebakery.com` under the Static Web App's Custom domains and wait for DNS validation and managed HTTPS before deploying
+the canonical-host redirect.
