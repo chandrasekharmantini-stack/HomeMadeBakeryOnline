@@ -103,7 +103,8 @@ resource plan 'Microsoft.Web/serverfarms@2023-12-01' = {
 
 var webUrl = 'https://${staticWebApp.properties.defaultHostname}'
 var apiUrl = 'https://${webAppName}.azurewebsites.net'
-var productionWebUrl = 'https://homemadebakery.com'
+var productionWebUrl = 'https://www.homemadebakery.com'
+var apexWebUrl = 'https://homemadebakery.com'
 
 resource webApp 'Microsoft.Web/sites@2023-12-01' = {
   name: webAppName
@@ -126,7 +127,7 @@ resource webApp 'Microsoft.Web/sites@2023-12-01' = {
         { name: 'AdminSeed__Password', value: adminSeedPassword }
         { name: 'Cors__AllowedOrigins__0', value: webUrl }
         { name: 'Cors__AllowedOrigins__1', value: productionWebUrl }
-        { name: 'Cors__AllowedOrigins__2', value: 'https://www.homemadebakery.com' }
+        { name: 'Cors__AllowedOrigins__2', value: apexWebUrl }
         { name: 'Notifications__FrontendBaseUrl', value: productionWebUrl }
         { name: 'Notifications__PublicApiBaseUrl', value: apiUrl }
         { name: 'Email__Host', value: emailHost }

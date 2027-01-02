@@ -112,10 +112,10 @@ AdminSeed__Email=owner@yourbakery.com       # bootstrap only; SQL ApplicationSet
 AdminSeed__Password=<secret>
 Email__Host=smtp.example.com  Email__Username=...  Email__Password=<secret>  Email__FromAddress=orders@yourbakery.com
 Notifications__PublicApiBaseUrl=https://api.yourbakery.com
-Notifications__FrontendBaseUrl=https://homemadebakery.com
+Notifications__FrontendBaseUrl=https://www.homemadebakery.com
 Cors__AllowedOrigins__0=https://victorious-dune-0ceb9bb00.5.azurestaticapps.net
-Cors__AllowedOrigins__1=https://homemadebakery.com
-Cors__AllowedOrigins__2=https://www.homemadebakery.com
+Cors__AllowedOrigins__1=https://www.homemadebakery.com
+Cors__AllowedOrigins__2=https://homemadebakery.com
 Database__Initialization=Migrate        # or run `dotnet ef database update` / the SQL script as a release step
 ```
 
