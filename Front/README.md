@@ -71,21 +71,12 @@ src/app/
 ## Production domain
 
 The production build uses the Azure App Service API URL in `src/environments/environment.ts`; development remains on localhost.
-`https://www.homemadebakery.com` is the preferred production hostname; the root hostname and generated Azure hostname remain supported until the
-custom domain is verified. Production CORS allows all three origins. Email links use the `www` hostname. Azure Static Web Apps routing rules are
-path-based, so `staticwebapp.config.json` preserves SPA refresh/deep-link fallback while `index.html` redirects the root and generated Azure
-hostnames to `www` once that domain is active.
+`https://www.homemadebakery.in` is the intended production hostname. Production CORS and email links use this hostname, while the existing
+generated Azure hostname remains allowed. Azure Static Web Apps routing rules are path-based, so `staticwebapp.config.json` preserves SPA
+refresh/deep-link fallback. The `index.html` canonical redirect is prepared for the apex and generated Azure hostname, but must not be deployed
+until the custom domain resolves and Azure managed HTTPS is verified.
 
-The Azure DNS zone already contains an apex A alias to the Static Web App, an apex TXT validation record, and a `www` CNAME to
-`victorious-dune-0ceb9bb00.5.azurestaticapps.net`. At the registrar, delegate the domain to the zone's Azure nameservers:
-
-```text
-ns1-05.azure-dns.com
-ns2-05.azure-dns.net
-ns3-05.azure-dns.org
-ns4-05.azure-dns.info
-```
-
-Before changing nameservers, copy any other records required by the domain (for example, MX, DKIM, or verification records) into the Azure DNS
-zone. Then add `www.homemadebakery.com` under the Static Web App's Custom domains and wait for DNS validation and managed HTTPS before deploying
-the canonical-host redirect.
+The Azure DNS zone, nameserver delegation, Static Web App custom-domain bindings, and certificate are not yet verified. Before changing the
+registrar's nameservers, copy and verify all existing mail records in Azure DNS so email continues to work. Then create the apex and `www`
+records using the values Azure provides, add both hostnames to the Static Web App, and wait for DNS validation and managed HTTPS. Keep the
+generated Azure hostname available until this verification is complete.

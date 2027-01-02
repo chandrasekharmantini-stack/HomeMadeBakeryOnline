@@ -103,8 +103,8 @@ resource plan 'Microsoft.Web/serverfarms@2023-12-01' = {
 
 var webUrl = 'https://${staticWebApp.properties.defaultHostname}'
 var apiUrl = 'https://${webAppName}.azurewebsites.net'
-var productionWebUrl = 'https://www.homemadebakery.com'
-var apexWebUrl = 'https://homemadebakery.com'
+var productionWebUrl = 'https://www.homemadebakery.in'
+var apexWebUrl = 'https://homemadebakery.in'
 
 resource webApp 'Microsoft.Web/sites@2023-12-01' = {
   name: webAppName
